@@ -1019,8 +1019,21 @@ const ClassicMap = memo(function ClassicMap({
     const trimeshes: RoadTrimeshData[] = []
     const poleSpawns: StreetPoleSpawn[] = []
 
+    const isLibraryTemplate = (node: Object3D): boolean => {
+      let cur: Object3D | null = node
+      while (cur) {
+        if (/^LIB_/i.test(cur.name)) return true
+        cur = cur.parent
+      }
+      return false
+    }
+
     scene.traverse((obj) => {
-      if (!(obj instanceof Mesh)) return
+      if (/^LIB_/i.test(obj.name)) {
+        obj.visible = false
+        return
+      }
+      if (!(obj instanceof Mesh) || isLibraryTemplate(obj)) return
 
       obj.castShadow = true
       obj.receiveShadow = true
@@ -1089,6 +1102,7 @@ const ClassicMap = memo(function ClassicMap({
     const processedBuildingIds = new Set<number>()
 
     scene.traverse((obj) => {
+      if (isLibraryTemplate(obj)) return
       if (BUILDING_COLLIDER_PATTERN.test(obj.name) && !processedBuildingIds.has(obj.id)) {
         processedBuildingIds.add(obj.id)
         localBox.makeEmpty()
