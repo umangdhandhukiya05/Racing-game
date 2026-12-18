@@ -1,0 +1,4440 @@
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
+import { useGLTF } from '@react-three/drei'
+import {
+  CoefficientCombineRule,
+  ConvexHullCollider,
+  CuboidCollider,
+  RigidBody,
+  TrimeshCollider,
+  useRapier,
+  type RapierRigidBody,
+} from '@react-three/rapier'
+import {
+  Box3,
+  BufferAttribute,
+  BufferGeometry,
+  CanvasTexture,
+  CatmullRomCurve3,
+  Euler,
+  Material,
+  Matrix3,
+  Matrix4,
+  Mesh,
+  MeshStandardMaterial,
+  Object3D,
+  Quaternion,
+  RepeatWrapping,
+  SRGBColorSpace,
+  Vector3,
+} from 'three'
+import { SkeletonUtils } from 'three-stdlib'
+import type { ModeHudState, RacerStanding } from '../App'
+import type { GameModeId } from './MainMenu'
+import {
+  BOT_PAINT_SWATCHES,
+  VEHICLE_BY_ID,
+  VEHICLES,
+  type VehicleId,
+} from '../data/vehicles'
+import { readMergedDriveInput } from '../utils/driveControls'
+import { computeGearAndRpm, liveHudTelemetry } from '../utils/hudTelemetry'
+import {
+  activatePadBoost,
+  createNitroState,
+  grantNitroCharge,
+  resetNitroState,
+  stepNitroSystem,
+} from '../utils/nitroSystem'
+import {
+  DEFAULT_COMBO_CONFIG,
+  breakComboOnCrash,
+  createComboState,
+  registerComboEvent,
+  resetComboState,
+  stepComboAndDrift,
+} from '../utils/comboSystem'
+import {
+  buildRaceBotProfiles,
+  computeVehicleDynamics,
+  type RaceBotPaceProfile,
+} from '../utils/vehiclePhysics'
+import {
+  buildVehicleLightsRig,
+  updateVehicleLightsMaterials,
+} from '../utils/carLights'
+import { racingAudio } from '../utils/racingAudio'
+import { TrackBoostPads, generateTrackBoostPads, type BoostPadConfig } from './BoostPad'
+import { DriftEffects, type DriftEmitState } from './DriftEffects'
+import {
+  NitroTailFlames,
+  NitroTrailParticles,
+  type NitroEmitState,
+} from './NitroEffects'
+import { VehicleLights } from './VehicleLights'
+import { ImpactSparks, InteractiveStreetPoles, type SparkBurstRequest, type StreetPoleKind, type StreetPolePart, type StreetPoleSpawn } from './InteractiveProps'
+import { TrackRoadSigns, buildRoadSignBuildings, type RoadSignPlacementContext } from './RoadSigns'
+import { RealisticSky } from './RealisticSky'
+import { SceneEnvironment } from './SceneEnvironment'
+
+const DUSK_SUN_OFFSET: [number, number, number] = [82, 46, 62]
+import {
+  applyCarImpactDamage,
+  disposeCarDamageRig,
+  prepareDamageableCar,
+  resetCarDamage,
+  type DamageableCarRig,
+} from '../utils/carDamage'
+
+const _dmgTmpPt = new Vector3()
+const _dmgTmpDir = new Vector3()
+const _dmgInvQuat = new Quaternion()
+
+function triggerWorldImpactDamage(
+  rig: DamageableCarRig,
+  carPos: { x: number; y: number; z: number },
+  carYaw: number,
+  worldHitPos: { x: number; y: number; z: number },
+  impactSpeed: number,
+): void {
+  _dmgInvQuat.setFromAxisAngle(WORLD_UP, -carYaw)
+  const rawLocalY = worldHitPos.y - carPos.y
+  const beltMinY = rig.bodyBox.min.y + 0.18
+  const beltDefaultY = rig.bodyBox.min.y + (rig.bodyBox.max.y - rig.bodyBox.min.y) * 0.36
+  _dmgTmpPt.set(
+    worldHitPos.x - carPos.x,
+    rawLocalY < beltMinY ? beltDefaultY : rawLocalY,
+    worldHitPos.z - carPos.z,
+  )
+  _dmgTmpPt.applyQuaternion(_dmgInvQuat)
+  const cx = Math.max(rig.bodyBox.min.x, Math.min(rig.bodyBox.max.x, _dmgTmpPt.x))
+  const cy = Math.max(beltMinY, Math.min(rig.bodyBox.max.y - 0.16, _dmgTmpPt.y))
+  const cz = Math.max(rig.bodyBox.min.z, Math.min(rig.bodyBox.max.z, _dmgTmpPt.z))
+  _dmgTmpPt.set(cx, cy, cz)
+  _dmgTmpDir.set(-cx, -cy * 0.18, -cz)
+  if (_dmgTmpDir.lengthSq() < 0.001) _dmgTmpDir.set(0, 0, -1)
+  _dmgTmpDir.normalize()
+  applyCarImpactDamage(rig, _dmgTmpPt, _dmgTmpDir, impactSpeed)
+}
+
+export const MAP_MODEL_URL = '/models/classic_map.glb'
+export const PRO_DRIFT_COUPE_URL = '/models/pro-drift-coupe.glb'
+export const DRIFT_MISSILE_URL = '/models/drift-missile.glb'
+export const BIKER_MODEL_URL = '/models/biker_rigged_tpose.glb'
+export type DrivingCameraMode = 'chase' | 'wide' | 'cockpit'
+const START_LINE_T = 0.008
+const RACE_TOTAL_LAPS = 3
+const RACE_COUNTDOWN_STEP_SEC = 1.1
+const RACE_COUNTDOWN_TOTAL_SEC = RACE_COUNTDOWN_STEP_SEC * 3
+
+function wrappedProgressOffset(t: number, startT = START_LINE_T): number {
+  let diff = t - startT
+  if (diff > 0.5) diff -= 1
+  if (diff < -0.5) diff += 1
+  return diff
+}
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items]
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+
+useGLTF.preload(MAP_MODEL_URL)
+useGLTF.preload(BIKER_MODEL_URL)
+for (const vehicle of VEHICLES) {
+  useGLTF.preload(vehicle.modelUrl)
+}
+
+const BUILDING_TINTS: Record<string, string> = {
+  MAT_Bldg_Grey: '#e2e4e8',
+  MAT_Bldg_Cream: '#f4ecd8',
+  MAT_Bldg_Concrete: '#d4d7dc',
+  MAT_Bldg_Brick: '#d6a99a',
+  MAT_Bldg_Beige: '#e6d7be',
+  MAT_Tower_Blue: '#c4daf5',
+  MAT_Tower_Dark: '#8c96a6',
+  MAT_Tower_Teal: '#bce3e0',
+}
+
+const WORLD_TILED_SURFACE_MATERIALS = new Set([
+  'MAT_Asphalt',
+  'MAT_Ground_Concrete',
+  'MAT_Sidewalk',
+  'MAT_Curb',
+  'MAT_Barrier',
+])
+
+const BUILDING_COLLIDER_PATTERN = /^(BLDG|TOWER)_/i
+const ROAD_TRIMESH_COLLIDER_PATTERN = /^(CITY_GROUND|ROAD_|TRACK_ROAD|RAMP_0\d|TRACK_BARRIERS)/i
+const SIDEWALK_CURB_MATERIALS = new Set([
+  'MAT_Sidewalk',
+  'MAT_Curb',
+  'MAT_Curb_Red',
+  'MAT_Curb_White',
+])
+const CURB_RAMP_MATERIALS = new Set(['MAT_Curb', 'MAT_Curb_Red', 'MAT_Curb_White'])
+
+type StaticSurfaceKind = 'road' | 'sidewalk' | 'ramp' | 'barrier'
+
+function getColliderSurface(
+  col: { parent: () => { userData?: unknown } | null } | null | undefined,
+): StaticSurfaceKind | undefined {
+  const data = col?.parent()?.userData as { surface?: StaticSurfaceKind } | undefined
+  return data?.surface
+}
+
+interface BuildingCuboidData {
+  key: string
+  position: [number, number, number]
+  quaternion: [number, number, number, number]
+  args: [number, number, number]
+}
+
+interface RoadTrimeshData {
+  key: string
+  vertices: Float32Array
+  indices: Uint32Array
+  friction: number
+  surface: StaticSurfaceKind
+}
+
+interface CinematicShot {
+  id: string
+  label: string
+  forward: number
+  right: number
+  up: number
+  fov: number
+  rightFrameRatio: number
+}
+
+const CINEMATIC_SHOTS: CinematicShot[] = [
+  {
+    id: 'front-tracking',
+    label: 'CAM 01 // FRONT TRACKING',
+    forward: 6.8,
+    right: 3.1,
+    up: 1.5,
+    fov: 44,
+    rightFrameRatio: 0.22,
+  },
+  {
+    id: 'rear-chase',
+    label: 'CAM 02 // REAR DRIFT CHASE',
+    forward: -6.4,
+    right: 2.7,
+    up: 1.65,
+    fov: 48,
+    rightFrameRatio: 0.22,
+  },
+  {
+    id: 'driver-roll',
+    label: 'CAM 03 // DRIVER WINDOW',
+    forward: 1.4,
+    right: 3.9,
+    up: 1.25,
+    fov: 40,
+    rightFrameRatio: 0.2,
+  },
+  {
+    id: 'heli-sweeper',
+    label: 'CAM 04 // AERIAL TRACK',
+    forward: 10.5,
+    right: 11.5,
+    up: 10.5,
+    fov: 46,
+    rightFrameRatio: 0.2,
+  },
+  {
+    id: 'low-fender',
+    label: 'CAM 05 // LOW APEX FENDER',
+    forward: 4.5,
+    right: -2.4,
+    up: 0.95,
+    fov: 42,
+    rightFrameRatio: 0.21,
+  },
+]
+
+const SHOT_DURATION_SEC = 5.5
+const WORLD_UP = new Vector3(0, 1, 0)
+
+function hash2d(x: number, y: number) {
+  const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123
+  return n - Math.floor(n)
+}
+
+function createSurfaceTexture(
+  kind: 'asphalt' | 'ground' | 'sidewalk' | 'curb' | 'barrier' | 'hazard',
+): CanvasTexture {
+  const size = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
+
+  if (kind === 'hazard') {
+    ctx.fillStyle = '#eab308'
+    ctx.fillRect(0, 0, size, size)
+    ctx.fillStyle = '#18181b'
+    const stripe = 32
+    for (let i = -size; i < size * 2; i += stripe * 2) {
+      ctx.beginPath()
+      ctx.moveTo(i, 0)
+      ctx.lineTo(i + stripe, 0)
+      ctx.lineTo(i + stripe - size, size)
+      ctx.lineTo(i - size, size)
+      ctx.closePath()
+      ctx.fill()
+    }
+  } else {
+    const palette = {
+      asphalt: { base: [36, 39, 45], spread: 18, grid: false },
+      ground: { base: [56, 60, 68], spread: 16, grid: true },
+      sidewalk: { base: [122, 126, 134], spread: 14, grid: true },
+      curb: { base: [96, 100, 108], spread: 14, grid: false },
+      barrier: { base: [108, 112, 120], spread: 16, grid: false },
+    }[kind]
+
+    const img = ctx.createImageData(size, size)
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const fine = hash2d(x, y) - 0.5
+        const coarse = hash2d(Math.floor(x / 4), Math.floor(y / 4)) - 0.5
+        const delta = fine * palette.spread + coarse * (palette.spread * 0.55)
+
+        const idx = (y * size + x) * 4
+        img.data[idx] = Math.max(0, Math.min(255, palette.base[0] + delta))
+        img.data[idx + 1] = Math.max(0, Math.min(255, palette.base[1] + delta))
+        img.data[idx + 2] = Math.max(0, Math.min(255, palette.base[2] + delta))
+        img.data[idx + 3] = 255
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+
+    if (palette.grid) {
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.22)'
+      ctx.lineWidth = 2
+      const step = kind === 'sidewalk' ? 64 : 128
+      for (let p = 0; p <= size; p += step) {
+        ctx.beginPath()
+        ctx.moveTo(p, 0)
+        ctx.lineTo(p, size)
+        ctx.stroke()
+
+        ctx.beginPath()
+        ctx.moveTo(0, p)
+        ctx.lineTo(size, p)
+        ctx.stroke()
+      }
+    }
+  }
+
+  const texture = new CanvasTexture(canvas)
+  texture.colorSpace = SRGBColorSpace
+  texture.wrapS = RepeatWrapping
+  texture.wrapT = RepeatWrapping
+  texture.anisotropy = 8
+  texture.needsUpdate = true
+  return texture
+}
+
+function applyBoxProjectedUVs(
+  mesh: Mesh,
+  options: { scale: number; alignToBounds: boolean; overwrite: boolean },
+) {
+  const { geometry } = mesh
+  if (!options.overwrite && geometry.getAttribute('uv')) return
+
+  const posAttr = geometry.getAttribute('position')
+  const normAttr = geometry.getAttribute('normal')
+  if (!posAttr) return
+
+  let minX = 0
+  let minY = 0
+  let minZ = 0
+  if (options.alignToBounds) {
+    if (!geometry.boundingBox) {
+      geometry.computeBoundingBox()
+    }
+    minX = geometry.boundingBox?.min.x ?? 0
+    minY = geometry.boundingBox?.min.y ?? 0
+    minZ = geometry.boundingBox?.min.z ?? 0
+  }
+
+  const uvs = new Float32Array(posAttr.count * 2)
+  const { scale } = options
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = (posAttr.getX(i) - minX) * scale
+    const y = (posAttr.getY(i) - minY) * scale
+    const z = (posAttr.getZ(i) - minZ) * scale
+
+    const nx = normAttr ? Math.abs(normAttr.getX(i)) : 0
+    const ny = normAttr ? Math.abs(normAttr.getY(i)) : 0
+    const nz = normAttr ? Math.abs(normAttr.getZ(i)) : 0
+
+    let u = x
+    let v = 1 - y
+
+    if (ny >= nx && ny >= nz) {
+      u = x
+      v = z
+    } else if (nx >= nz) {
+      u = z
+      v = 1 - y
+    } else {
+      u = x
+      v = 1 - y
+    }
+
+    uvs[i * 2] = u
+    uvs[i * 2 + 1] = v
+  }
+
+  geometry.setAttribute('uv', new BufferAttribute(uvs, 2))
+}
+
+interface VehicleGeometryHulls {
+  lower: Float32Array
+  mid: Float32Array
+  upper: Float32Array
+}
+
+const vehicleHullCache = new WeakMap<Object3D, VehicleGeometryHulls>()
+
+function quantizePoints(pts: number[], cell = 0.09): Float32Array {
+  const buckets = new Map<string, [number, number, number]>()
+  for (let i = 0; i < pts.length; i += 3) {
+    const x = pts[i]
+    const y = pts[i + 1]
+    const z = pts[i + 2]
+    const key = `${Math.round(x / cell)}_${Math.round(y / cell)}_${Math.round(z / cell)}`
+    if (!buckets.has(key)) {
+      buckets.set(key, [x, y, z])
+    }
+  }
+  const out = new Float32Array(buckets.size * 3)
+  let j = 0
+  for (const [x, y, z] of buckets.values()) {
+    out[j++] = x
+    out[j++] = y
+    out[j++] = z
+  }
+  return out
+}
+
+/**
+ * Builds a 3-zone (lower chassis/wheels, mid hood/fenders/trunk, upper cabin/roof/wing)
+ * geometry-derived Rapier convex hull collider from the car's exterior meshes (`0.09m` grid),
+ * cached per GLTF scene for crisp mesh-hugging collision across player and bot vehicles.
+ */
+function getVehicleGeometryHulls(rootScene: Object3D): VehicleGeometryHulls {
+  const cached = vehicleHullCache.get(rootScene)
+  if (cached) return cached
+
+  rootScene.updateMatrixWorld(true)
+  const invRoot = new Matrix4().copy(rootScene.matrixWorld).invert()
+  const relMatrix = new Matrix4()
+  const tempVec = new Vector3()
+
+  const allPts: number[] = []
+  const isWheelPt: number[] = []
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  rootScene.traverse((obj) => {
+    if (!(obj instanceof Mesh)) return
+    if (obj.name === 'Steering_Wheel') return
+    const posAttr = obj.geometry.getAttribute('position')
+    if (!posAttr) return
+
+    const isWheel = /^Wheel_(FL|FR|RL|RR)$/i.test(obj.name) ? 1 : 0
+    relMatrix.multiplyMatrices(invRoot, obj.matrixWorld)
+    for (let i = 0; i < posAttr.count; i++) {
+      tempVec.fromBufferAttribute(posAttr, i).applyMatrix4(relMatrix)
+      allPts.push(tempVec.x, tempVec.y, tempVec.z)
+      isWheelPt.push(isWheel)
+      if (tempVec.y < minY) minY = tempVec.y
+      if (tempVec.y > maxY) maxY = tempVec.y
+      if (tempVec.z < minZ) minZ = tempVec.z
+      if (tempVec.z > maxZ) maxZ = tempVec.z
+    }
+  })
+
+  const midZ = Number.isFinite(minZ) && Number.isFinite(maxZ) ? (minZ + maxZ) * 0.5 : 0
+  const height = Math.max(0.5, maxY - minY)
+  const lowerCut = minY + height * 0.43
+  const midLowCut = minY + height * 0.28
+  const midHighCut = minY + height * 0.65
+  const upperCut = minY + height * 0.56
+
+  const lowerPts: number[] = []
+  const midPts: number[] = []
+  const upperPts: number[] = []
+
+  for (let i = 0, p = 0; i < allPts.length; i += 3, p++) {
+    let x = allPts[i]
+    let y = allPts[i + 1]
+    const rawY = y
+    let z = allPts[i + 2]
+    const isWheel = isWheelPt[p] === 1
+
+    // Keep all 4 tires resting at minY with a bottom edge bevel so tires never snag on
+    // curb lips, and lift non-wheel chassis sills/overhangs above the 0.15m sidewalk step.
+    if (y <= lowerCut) {
+      if (isWheel) {
+        const bevelHeight = 0.11
+        if (y < minY + bevelHeight) {
+          const bevelT = 1 - (y - minY) / bevelHeight
+          if (Math.abs(x) > 0.15) x -= Math.sign(x) * bevelT * 0.08
+          const dz = z - midZ
+          if (Math.abs(dz) > 0.2) z -= Math.sign(dz) * bevelT * 0.08
+        }
+      } else {
+        const overhangClearance = Math.abs(z - midZ) > 1.35 ? 0.20 : 0.16
+        if (y < minY + overhangClearance) {
+          y = minY + overhangClearance
+        }
+      }
+      lowerPts.push(x, y, z)
+    }
+    if (rawY >= midLowCut && rawY <= midHighCut) {
+      midPts.push(x, rawY, z)
+    }
+    if (rawY >= upperCut) {
+      upperPts.push(x, rawY, z)
+    }
+  }
+
+  const hulls: VehicleGeometryHulls = {
+    lower: quantizePoints(lowerPts, 0.09),
+    mid: quantizePoints(midPts.length >= 12 ? midPts : lowerPts, 0.09),
+    upper: quantizePoints(upperPts, 0.09),
+  }
+  vehicleHullCache.set(rootScene, hulls)
+  return hulls
+}
+
+function extractTrimeshFromMesh(mesh: Mesh): { vertices: Float32Array; indices: Uint32Array } | null {
+  const { geometry } = mesh
+  const posAttr = geometry.getAttribute('position')
+  if (!posAttr || posAttr.count < 3) return null
+
+  const vertices = new Float32Array(posAttr.count * 3)
+  const v = new Vector3()
+  for (let i = 0; i < posAttr.count; i++) {
+    v.fromBufferAttribute(posAttr, i).applyMatrix4(mesh.matrixWorld)
+    vertices[i * 3] = v.x
+    vertices[i * 3 + 1] = v.y
+    vertices[i * 3 + 2] = v.z
+  }
+
+  const indexAttr = geometry.getIndex()
+  let indices: Uint32Array
+  if (indexAttr) {
+    indices = new Uint32Array(indexAttr.count)
+    for (let i = 0; i < indexAttr.count; i++) {
+      indices[i] = indexAttr.getX(i)
+    }
+  } else {
+    indices = new Uint32Array(posAttr.count)
+    for (let i = 0; i < posAttr.count; i++) {
+      indices[i] = i
+    }
+  }
+
+  if (indices.length < 3) return null
+  return { vertices, indices }
+}
+
+function collectAsphaltBorderCells(mesh: Mesh): Set<string> {
+  const cells = new Set<string>()
+  const posAttr = mesh.geometry.getAttribute('position')
+  if (!posAttr) return cells
+  const v = new Vector3()
+  for (let i = 0; i < posAttr.count; i++) {
+    v.fromBufferAttribute(posAttr, i).applyMatrix4(mesh.matrixWorld)
+    cells.add(`${Math.round(v.x * 20)},${Math.round(v.z * 20)}`)
+  }
+  return cells
+}
+
+function isNearAsphaltBorder(x: number, z: number, cells: Set<string>): boolean {
+  const cx = Math.round(x * 20)
+  const cz = Math.round(z * 20)
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      if (cells.has(`${cx + dx},${cz + dz}`)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Converts track curb & sidewalk meshes into a seamless mountable Rapier collider:
+ * slopes road-adjacent curb edges down to asphalt height (0.10m) and strips 90° vertical
+ * step/drop wall triangles so car tires never snag or wedge against sidewalks.
+ */
+function buildSidewalkTrimesh(
+  mesh: Mesh,
+  asphaltBorderCells: Set<string>,
+  isCurbRamp: boolean,
+): { vertices: Float32Array; indices: Uint32Array } | null {
+  const base = extractTrimeshFromMesh(mesh)
+  if (!base) return null
+
+  const { vertices, indices } = base
+  if (isCurbRamp && asphaltBorderCells.size > 0) {
+    for (let i = 0; i < vertices.length; i += 3) {
+      if (isNearAsphaltBorder(vertices[i], vertices[i + 2], asphaltBorderCells)) {
+        vertices[i + 1] = Math.min(vertices[i + 1], 0.1)
+      }
+    }
+  }
+
+  const kept: number[] = []
+  for (let i = 0; i < indices.length; i += 3) {
+    const i0 = indices[i]
+    const i1 = indices[i + 1]
+    const i2 = indices[i + 2]
+    const a0 = i0 * 3
+    const b0 = i1 * 3
+    const c0 = i2 * 3
+
+    const ux = vertices[b0] - vertices[a0]
+    const uy = vertices[b0 + 1] - vertices[a0 + 1]
+    const uz = vertices[b0 + 2] - vertices[a0 + 2]
+    const vx = vertices[c0] - vertices[a0]
+    const vy = vertices[c0 + 1] - vertices[a0 + 1]
+    const vz = vertices[c0 + 2] - vertices[a0 + 2]
+
+    const nx = uy * vz - uz * vy
+    const ny = uz * vx - ux * vz
+    const nz = ux * vy - uy * vx
+    const len = Math.hypot(nx, ny, nz)
+    if (len < 1e-4 || ny / len < 0.35) continue
+    kept.push(i0, i1, i2)
+  }
+
+  if (kept.length < 3) return null
+  return { vertices, indices: new Uint32Array(kept) }
+}
+
+interface VehicleGroundSample {
+  frontY: number
+  centerY: number
+  rearY: number
+  leftY: number
+  rightY: number
+  baseSupportY: number
+  physicsSupportY: number
+  curbRollRad: number
+  visualSinkOffset: number
+  onRamp: boolean
+  hasHit: boolean
+}
+
+function sampleVehicleGroundSurface(
+  world: ReturnType<typeof useRapier>['world'],
+  rapier: ReturnType<typeof useRapier>['rapier'],
+  excludeBody: RapierRigidBody | undefined,
+  cx: number,
+  cz: number,
+  baseY: number,
+  fwdX: number,
+  fwdZ: number,
+  leftX: number,
+  leftZ: number,
+): VehicleGroundSample {
+  const downDir = { x: 0, y: -1, z: 0 }
+  const driveSurfaceOnly = (col: {
+    parent: () => { bodyType: () => number; userData?: unknown } | null
+  }) => {
+    if (col.parent()?.bodyType() !== rapier.RigidBodyType.Fixed) return false
+    const surf = getColliderSurface(col)
+    return surf === 'road' || surf === 'sidewalk' || surf === 'ramp'
+  }
+
+  const rayOriginY = Math.max(8, baseY + 3.5)
+  const castY = (ox: number, oz: number) => {
+    const hit = world.castRay(
+      new rapier.Ray({ x: ox, y: rayOriginY, z: oz }, downDir),
+      rayOriginY + 4,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      excludeBody,
+      driveSurfaceOnly,
+    )
+    return {
+      y: hit ? rayOriginY - hit.timeOfImpact : -999,
+      isRamp: hit ? getColliderSurface(hit.collider) === 'ramp' : false,
+    }
+  }
+
+  const fl = castY(cx + fwdX * 1.42 + leftX * 0.8, cz + fwdZ * 1.42 + leftZ * 0.8)
+  const fr = castY(cx + fwdX * 1.42 - leftX * 0.8, cz + fwdZ * 1.42 - leftZ * 0.8)
+  const c = castY(cx, cz)
+  const rl = castY(cx - fwdX * 1.35 + leftX * 0.8, cz - fwdZ * 1.35 + leftZ * 0.8)
+  const rr = castY(cx - fwdX * 1.35 - leftX * 0.8, cz - fwdZ * 1.35 - leftZ * 0.8)
+
+  const avgValid = (a: number, b: number) =>
+    a > -900 && b > -900 ? (a + b) * 0.5 : Math.max(a, b)
+
+  const frontY = avgValid(fl.y, fr.y)
+  const rearY = avgValid(rl.y, rr.y)
+  const leftY = avgValid(fl.y, rl.y)
+  const rightY = avgValid(fr.y, rr.y)
+  const centerY = c.y
+
+  const axleAvgY = avgValid(frontY, rearY)
+  const baseSupportY =
+    centerY > -900
+      ? axleAvgY > -900
+        ? Math.max(centerY, axleAvgY)
+        : centerY
+      : axleAvgY
+
+  const maxWheelY = Math.max(fl.y, fr.y, centerY, rl.y, rr.y)
+  const hasHit = baseSupportY > -900
+  const physicsSupportY =
+    hasHit && maxWheelY - baseSupportY <= 0.35 ? Math.max(baseSupportY, maxWheelY) : baseSupportY
+
+  const canTilt =
+    leftY > -900 && rightY > -900 && Math.abs(leftY - rightY) <= 0.35
+  const curbRollRad = canTilt
+    ? Math.max(-0.14, Math.min(0.14, Math.atan2(leftY - rightY, 1.6)))
+    : 0
+  const visualSinkOffset = hasHit
+    ? Math.max(-0.18, Math.min(0, baseSupportY - physicsSupportY))
+    : 0
+
+  return {
+    frontY,
+    centerY,
+    rearY,
+    leftY,
+    rightY,
+    baseSupportY,
+    physicsSupportY,
+    curbRollRad,
+    visualSinkOffset,
+    onRamp: fl.isRamp || fr.isRamp || c.isRamp || rl.isRamp || rr.isRamp,
+    hasHit,
+  }
+}
+
+/**
+ * Extracts a closed Catmull-Rom centerline loop from the `TRACK_ROAD` asphalt
+ * ribbon so the hero car smoothly drives the real racing circuit.
+ */
+function extractTrackCurve(scene: Object3D): CatmullRomCurve3 {
+  const trackNode = scene.getObjectByName('TRACK_ROAD')
+  let asphaltMesh: Mesh | null = null
+
+  if (trackNode) {
+    trackNode.traverse((child) => {
+      if (asphaltMesh || !(child instanceof Mesh)) return
+      const mats = Array.isArray(child.material) ? child.material : [child.material]
+      if (mats.some((m) => m instanceof MeshStandardMaterial && m.name === 'MAT_Asphalt')) {
+        asphaltMesh = child
+      }
+    })
+  }
+
+  if (asphaltMesh) {
+    const pos = (asphaltMesh as Mesh).geometry.getAttribute('position')
+    if (pos && pos.count >= 20) {
+      const centers: Vector3[] = []
+      centers.push(
+        new Vector3(
+          (pos.getX(0) + pos.getX(2)) / 2,
+          0.1,
+          (pos.getZ(0) + pos.getZ(2)) / 2,
+        ),
+      )
+      for (let i = 4; i < pos.count - 1; i += 12) {
+        centers.push(
+          new Vector3(
+            (pos.getX(i) + pos.getX(i + 1)) / 2,
+            0.1,
+            (pos.getZ(i) + pos.getZ(i + 1)) / 2,
+          ),
+        )
+      }
+      if (centers.length >= 6) {
+        return new CatmullRomCurve3(centers, true, 'centripetal')
+      }
+    }
+  }
+
+  // Fallback oval if TRACK_ROAD wasn't found.
+  return new CatmullRomCurve3(
+    [
+      new Vector3(-130, 0.1, 150),
+      new Vector3(0, 0.1, 155),
+      new Vector3(130, 0.1, 140),
+      new Vector3(140, 0.1, -140),
+      new Vector3(-140, 0.1, -140),
+    ],
+    true,
+    'centripetal',
+  )
+}
+
+function extractStreetPolesFromNode(
+  rootObj: Object3D,
+  kind: StreetPoleKind,
+  radius: number,
+): StreetPoleSpawn[] {
+  const childMeshes: Mesh[] = []
+  rootObj.traverse((c) => {
+    if (c instanceof Mesh) childMeshes.push(c)
+  })
+  if (childMeshes.length === 0) return []
+
+  const bases: Array<{
+    x: number
+    z: number
+    sx: number
+    sz: number
+    count: number
+    minY: number
+    maxY: number
+  }> = []
+  const tmpV = new Vector3()
+
+  // Cluster vertices near the ground (y < 0.85) to locate each distinct pole base
+  for (const m of childMeshes) {
+    const pos = m.geometry.getAttribute('position')
+    if (!pos) continue
+    for (let i = 0; i < pos.count; i++) {
+      tmpV.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld)
+      if (tmpV.y < 0.85) {
+        let found = bases.find((b) => Math.hypot(b.x - tmpV.x, b.z - tmpV.z) < 1.25)
+        if (!found) {
+          bases.push({
+            x: tmpV.x,
+            z: tmpV.z,
+            sx: tmpV.x,
+            sz: tmpV.z,
+            count: 1,
+            minY: tmpV.y,
+            maxY: tmpV.y,
+          })
+        } else {
+          found.sx += tmpV.x
+          found.sz += tmpV.z
+          found.count++
+          found.x = found.sx / found.count
+          found.z = found.sz / found.count
+          if (tmpV.y < found.minY) found.minY = tmpV.y
+          if (tmpV.y > found.maxY) found.maxY = tmpV.y
+        }
+      }
+    }
+  }
+  if (bases.length === 0) return []
+
+  type PartBucket = {
+    positions: number[]
+    normals: number[]
+    uvs: number[]
+  }
+  const buckets: PartBucket[][] = Array.from({ length: bases.length }, () =>
+    childMeshes.map(() => ({ positions: [], normals: [], uvs: [] })),
+  )
+
+  const va = new Vector3()
+  const vb = new Vector3()
+  const vc = new Vector3()
+  const na = new Vector3()
+  const nb = new Vector3()
+  const nc = new Vector3()
+  const normMatrix = new Matrix3()
+
+  for (let mIdx = 0; mIdx < childMeshes.length; mIdx++) {
+    const child = childMeshes[mIdx]
+    const pos = child.geometry.getAttribute('position')
+    if (!pos) continue
+    const norm = child.geometry.getAttribute('normal')
+    const uv = child.geometry.getAttribute('uv')
+    const idxAttr = child.geometry.getIndex()
+    normMatrix.getNormalMatrix(child.matrixWorld)
+
+    const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(pos.count / 3)
+    for (let t = 0; t < triCount; t++) {
+      const ia = idxAttr ? idxAttr.getX(t * 3) : t * 3
+      const ib = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1
+      const ic = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2
+
+      va.fromBufferAttribute(pos, ia).applyMatrix4(child.matrixWorld)
+      vb.fromBufferAttribute(pos, ib).applyMatrix4(child.matrixWorld)
+      vc.fromBufferAttribute(pos, ic).applyMatrix4(child.matrixWorld)
+
+      const cx = (va.x + vb.x + vc.x) / 3
+      const cz = (va.z + vb.z + vc.z) / 3
+
+      let bestIdx = 0
+      let bestDistSq = Infinity
+      for (let b = 0; b < bases.length; b++) {
+        const dx = cx - bases[b].x
+        const dz = cz - bases[b].z
+        const dSq = dx * dx + dz * dz
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq
+          bestIdx = b
+        }
+      }
+
+      const base = bases[bestIdx]
+      const baseY = base.minY
+      base.maxY = Math.max(base.maxY, va.y, vb.y, vc.y)
+
+      const target = buckets[bestIdx][mIdx]
+      target.positions.push(
+        va.x - base.x,
+        va.y - baseY,
+        va.z - base.z,
+        vb.x - base.x,
+        vb.y - baseY,
+        vb.z - base.z,
+        vc.x - base.x,
+        vc.y - baseY,
+        vc.z - base.z,
+      )
+
+      if (norm) {
+        na.fromBufferAttribute(norm, ia).applyMatrix3(normMatrix).normalize()
+        nb.fromBufferAttribute(norm, ib).applyMatrix3(normMatrix).normalize()
+        nc.fromBufferAttribute(norm, ic).applyMatrix3(normMatrix).normalize()
+        target.normals.push(na.x, na.y, na.z, nb.x, nb.y, nb.z, nc.x, nc.y, nc.z)
+      }
+
+      if (uv) {
+        target.uvs.push(
+          uv.getX(ia),
+          uv.getY(ia),
+          uv.getX(ib),
+          uv.getY(ib),
+          uv.getX(ic),
+          uv.getY(ic),
+        )
+      }
+    }
+  }
+
+  rootObj.visible = false
+
+  return bases.map((base, bIdx) => {
+    const parts: StreetPolePart[] = []
+    for (let mIdx = 0; mIdx < childMeshes.length; mIdx++) {
+      const bucket = buckets[bIdx][mIdx]
+      if (bucket.positions.length < 9) continue
+
+      const geo = new BufferGeometry()
+      const posArr = new Float32Array(bucket.positions)
+      geo.setAttribute('position', new BufferAttribute(posArr, 3))
+      if (bucket.normals.length === posArr.length) {
+        geo.setAttribute('normal', new BufferAttribute(new Float32Array(bucket.normals), 3))
+      } else {
+        geo.computeVertexNormals()
+      }
+      if (bucket.uvs.length > 0) {
+        geo.setAttribute('uv', new BufferAttribute(new Float32Array(bucket.uvs), 2))
+      }
+
+      const mat = childMeshes[mIdx].material
+      const isLampGlow = Array.isArray(mat)
+        ? mat.some((m) => m.name === 'MAT_LampGlow')
+        : (mat as Material)?.name === 'MAT_LampGlow'
+
+      parts.push({
+        key: `${rootObj.name}-${bIdx}-part-${mIdx}`,
+        geometry: geo,
+        origPositions: posArr.slice(),
+        material: mat,
+        isLampGlow,
+      })
+    }
+
+    return {
+      key: `pole-${rootObj.name}-${bIdx}`,
+      kind,
+      basePosition: [base.x, base.minY, base.z],
+      height: Math.max(2.2, base.maxY - base.minY),
+      radius,
+      parts,
+    }
+  })
+}
+
+interface ClassicMapProps {
+  onCurveReady: (curve: CatmullRomCurve3) => void
+  onRoadSignsReady: (context: RoadSignPlacementContext) => void
+  onPolesReady: (poles: StreetPoleSpawn[]) => void
+  onBoostPadsReady: (pads: BoostPadConfig[]) => void
+}
+
+const ClassicMap = memo(function ClassicMap({
+  onCurveReady,
+  onRoadSignsReady,
+  onPolesReady,
+  onBoostPadsReady,
+}: ClassicMapProps) {
+  const { scene } = useGLTF(MAP_MODEL_URL)
+
+  const surfaceTextures = useMemo(
+    () => ({
+      MAT_Asphalt: createSurfaceTexture('asphalt'),
+      MAT_Ground_Concrete: createSurfaceTexture('ground'),
+      MAT_Sidewalk: createSurfaceTexture('sidewalk'),
+      MAT_Curb: createSurfaceTexture('curb'),
+      MAT_Barrier: createSurfaceTexture('barrier'),
+      MAT_Hazard: createSurfaceTexture('hazard'),
+    }),
+    [],
+  )
+
+  useEffect(() => {
+    Object.values(surfaceTextures).forEach((tex) => {
+      tex.needsUpdate = true
+    })
+    return () => {
+      Object.values(surfaceTextures).forEach((tex) => tex.dispose())
+    }
+  }, [surfaceTextures])
+
+  const { buildingCuboids, roadTrimeshes, trackCurve, streetPoles } = useMemo(() => {
+    const fixedMaterials = new Set<MeshStandardMaterial>()
+    const cuboids: BuildingCuboidData[] = []
+    const trimeshes: RoadTrimeshData[] = []
+    const poleSpawns: StreetPoleSpawn[] = []
+
+    scene.traverse((obj) => {
+      if (!(obj instanceof Mesh)) return
+
+      obj.castShadow = true
+      obj.receiveShadow = true
+
+      if (obj.name === 'ROAD_MAIN_H01' || obj.name === 'ROAD_MAIN_H02') {
+        obj.position.y = Math.max(obj.position.y, 0.025)
+      } else if (obj.name === 'TRACK_MARKINGS') {
+        obj.position.y = Math.max(obj.position.y, 0.004)
+      }
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+      const usesWorldSurface = mats.some(
+        (m) => m instanceof MeshStandardMaterial && WORLD_TILED_SURFACE_MATERIALS.has(m.name),
+      )
+
+      if (usesWorldSurface) {
+        applyBoxProjectedUVs(obj, { scale: 0.25, alignToBounds: false, overwrite: true })
+      } else {
+        applyBoxProjectedUVs(obj, { scale: 1, alignToBounds: true, overwrite: false })
+      }
+
+      for (const mat of mats) {
+        if (!(mat instanceof MeshStandardMaterial) || fixedMaterials.has(mat)) continue
+        fixedMaterials.add(mat)
+
+        const proceduralMap = surfaceTextures[mat.name as keyof typeof surfaceTextures]
+        if (proceduralMap) {
+          mat.map = proceduralMap
+          mat.color.set('#ffffff')
+        }
+
+        if (mat.map) {
+          mat.map.channel = 0
+          mat.map.wrapS = RepeatWrapping
+          mat.map.wrapT = RepeatWrapping
+          mat.map.anisotropy = 8
+          mat.map.needsUpdate = true
+        }
+
+        const tint = BUILDING_TINTS[mat.name]
+        if (tint) {
+          mat.color.set(tint)
+        }
+
+        if (mat.name === 'MAT_Marking_White' || mat.name === 'MAT_Marking_Black') {
+          mat.polygonOffset = true
+          mat.polygonOffsetFactor = -2
+          mat.polygonOffsetUnits = -2
+        }
+
+        mat.needsUpdate = true
+      }
+    })
+
+    scene.updateMatrixWorld(true)
+
+    const invParentMatrix = new Matrix4()
+    const relMatrix = new Matrix4()
+    const tempBox = new Box3()
+    const localBox = new Box3()
+    const localSize = new Vector3()
+    const localCenter = new Vector3()
+    const worldCenter = new Vector3()
+    const worldQuat = new Quaternion()
+    const worldScale = new Vector3()
+    const processedBuildingIds = new Set<number>()
+
+    scene.traverse((obj) => {
+      if (BUILDING_COLLIDER_PATTERN.test(obj.name) && !processedBuildingIds.has(obj.id)) {
+        processedBuildingIds.add(obj.id)
+        localBox.makeEmpty()
+        invParentMatrix.copy(obj.matrixWorld).invert()
+
+        obj.traverse((child) => {
+          if (!(child instanceof Mesh)) return
+          if (!child.geometry.boundingBox) {
+            child.geometry.computeBoundingBox()
+          }
+          if (!child.geometry.boundingBox) return
+
+          relMatrix.multiplyMatrices(invParentMatrix, child.matrixWorld)
+          tempBox.copy(child.geometry.boundingBox).applyMatrix4(relMatrix)
+          localBox.union(tempBox)
+        })
+
+        if (!localBox.isEmpty()) {
+          localBox.getSize(localSize)
+          localBox.getCenter(localCenter)
+          worldCenter.copy(localCenter).applyMatrix4(obj.matrixWorld)
+          obj.getWorldQuaternion(worldQuat)
+          obj.getWorldScale(worldScale)
+
+          const halfW = (localSize.x * Math.abs(worldScale.x)) / 2
+          const halfH = (localSize.y * Math.abs(worldScale.y)) / 2
+          const halfD = (localSize.z * Math.abs(worldScale.z)) / 2
+
+          if (halfW > 0.01 && halfH > 0.01 && halfD > 0.01) {
+            cuboids.push({
+              key: `bldg-${obj.name}-${obj.id}`,
+              position: [worldCenter.x, worldCenter.y, worldCenter.z],
+              quaternion: [worldQuat.x, worldQuat.y, worldQuat.z, worldQuat.w],
+              args: [halfW, halfH, halfD],
+            })
+          }
+        }
+        return
+      }
+
+      if (ROAD_TRIMESH_COLLIDER_PATTERN.test(obj.name)) {
+        const isRamp = /^RAMP_0\d/i.test(obj.name)
+        const isBarrier = /^TRACK_BARRIERS/i.test(obj.name)
+        const isTrackRoad = obj.name === 'TRACK_ROAD'
+
+        let asphaltBorderCells = new Set<string>()
+        if (isTrackRoad) {
+          obj.traverse((child) => {
+            if (!(child instanceof Mesh)) return
+            const mats = Array.isArray(child.material) ? child.material : [child.material]
+            if (mats.some((m) => m instanceof MeshStandardMaterial && m.name === 'MAT_Asphalt')) {
+              asphaltBorderCells = collectAsphaltBorderCells(child)
+            }
+          })
+        }
+
+        obj.traverse((child) => {
+          if (!(child instanceof Mesh)) return
+          const mats = Array.isArray(child.material) ? child.material : [child.material]
+          const isSidewalkMesh = mats.some(
+            (m) => m instanceof MeshStandardMaterial && SIDEWALK_CURB_MATERIALS.has(m.name),
+          )
+          const isCurbRamp = mats.some(
+            (m) => m instanceof MeshStandardMaterial && CURB_RAMP_MATERIALS.has(m.name),
+          )
+
+          const extracted = isSidewalkMesh
+            ? buildSidewalkTrimesh(child, asphaltBorderCells, isCurbRamp)
+            : extractTrimeshFromMesh(child)
+          if (!extracted) return
+
+          const surface: StaticSurfaceKind = isRamp
+            ? 'ramp'
+            : isBarrier
+              ? 'barrier'
+              : isSidewalkMesh
+                ? 'sidewalk'
+                : 'road'
+
+          trimeshes.push({
+            key: `road-${obj.name}-${child.id}`,
+            vertices: extracted.vertices,
+            indices: extracted.indices,
+            friction: isRamp || isSidewalkMesh ? 0 : isBarrier ? 0.05 : 1.0,
+            surface,
+          })
+        })
+        return
+      }
+
+      if (/^PROP_(Cone|Barrel)_/i.test(obj.name) || obj.name === 'CHEVRON_SIGNS') {
+        // Hide fake cone/barrel obstacles & boxy placeholder chevrons; replaced by TrackRoadSigns GLBs
+        obj.visible = false
+        return
+      }
+
+      if (obj.name === 'LAMPPOSTS') {
+        poleSpawns.push(...extractStreetPolesFromNode(obj, 'lamp', 0.28))
+      } else if (obj.name === 'RAMP_WARNING_SIGNS') {
+        poleSpawns.push(...extractStreetPolesFromNode(obj, 'ramp-sign', 0.26))
+      } else if (obj.name === 'TRAFFIC_SIGNALS') {
+        poleSpawns.push(...extractStreetPolesFromNode(obj, 'signal', 0.34))
+      }
+    })
+
+    return {
+      buildingCuboids: cuboids,
+      roadTrimeshes: trimeshes,
+      trackCurve: extractTrackCurve(scene),
+      streetPoles: poleSpawns,
+    }
+  }, [scene, surfaceTextures])
+
+  useEffect(() => {
+    onCurveReady(trackCurve)
+    onPolesReady(streetPoles)
+
+    // Sync static minimap terrain geometry (road loop, buildings, stunt ramps, start line)
+    liveHudTelemetry.trackPoints = trackCurve.getSpacedPoints(220).map((p) => ({ x: p.x, z: p.z }))
+    const slPos = trackCurve.getPointAt(START_LINE_T)
+    const slTan = trackCurve.getTangentAt(START_LINE_T).normalize()
+    liveHudTelemetry.startLine = { x: slPos.x, z: slPos.z, tx: slTan.x, tz: slTan.z }
+
+    const bQuat = new Quaternion()
+    const bEuler = new Euler(0, 0, 0, 'YXZ')
+    liveHudTelemetry.buildings = buildingCuboids.map((b) => {
+      bQuat.set(b.quaternion[0], b.quaternion[1], b.quaternion[2], b.quaternion[3])
+      bEuler.setFromQuaternion(bQuat, 'YXZ')
+      return {
+        x: b.position[0],
+        z: b.position[2],
+        w: b.args[0] * 2,
+        d: b.args[2] * 2,
+        yaw: bEuler.y,
+      }
+    })
+
+    const rampCoords: Array<{ x: number; z: number }> = []
+    for (const tm of roadTrimeshes) {
+      if (tm.surface !== 'ramp') continue
+      let minX = Infinity
+      let maxX = -Infinity
+      let minZ = Infinity
+      let maxZ = -Infinity
+      for (let i = 0; i < tm.vertices.length; i += 3) {
+        const vx = tm.vertices[i]
+        const vz = tm.vertices[i + 2]
+        if (vx < minX) minX = vx
+        if (vx > maxX) maxX = vx
+        if (vz < minZ) minZ = vz
+        if (vz > maxZ) maxZ = vz
+      }
+      if (Number.isFinite(minX)) {
+        rampCoords.push({ x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5 })
+      }
+    }
+    liveHudTelemetry.ramps = rampCoords
+
+    const boostPads = generateTrackBoostPads(trackCurve, rampCoords)
+    liveHudTelemetry.boostPads = boostPads.map((p) => ({ x: p.position[0], z: p.position[2] }))
+    onBoostPadsReady(boostPads)
+
+    onRoadSignsReady({
+      curve: trackCurve,
+      rampCenters: rampCoords,
+      existingPoles: streetPoles.map((p) => ({ x: p.basePosition[0], z: p.basePosition[2] })),
+      buildings: buildRoadSignBuildings(buildingCuboids),
+    })
+  }, [
+    trackCurve,
+    buildingCuboids,
+    roadTrimeshes,
+    streetPoles,
+    onCurveReady,
+    onRoadSignsReady,
+    onPolesReady,
+    onBoostPadsReady,
+  ])
+
+  const { roadMeshes, sidewalkMeshes, rampMeshes, barrierMeshes } = useMemo(() => {
+    const road: RoadTrimeshData[] = []
+    const sidewalk: RoadTrimeshData[] = []
+    const ramp: RoadTrimeshData[] = []
+    const barrier: RoadTrimeshData[] = []
+    for (const tm of roadTrimeshes) {
+      if (tm.surface === 'ramp') ramp.push(tm)
+      else if (tm.surface === 'sidewalk') sidewalk.push(tm)
+      else if (tm.surface === 'barrier') barrier.push(tm)
+      else road.push(tm)
+    }
+    return { roadMeshes: road, sidewalkMeshes: sidewalk, rampMeshes: ramp, barrierMeshes: barrier }
+  }, [roadTrimeshes])
+
+  return (
+    <>
+      <primitive object={scene} />
+      <RigidBody
+        type="fixed"
+        colliders={false}
+        restitution={0}
+        userData={{ surface: 'road' }}
+      >
+        {roadMeshes.map((trimesh) => (
+          <TrimeshCollider
+            key={trimesh.key}
+            args={[trimesh.vertices, trimesh.indices]}
+            friction={trimesh.friction}
+          />
+        ))}
+      </RigidBody>
+      <RigidBody
+        type="fixed"
+        colliders={false}
+        restitution={0}
+        friction={0}
+        frictionCombineRule={CoefficientCombineRule.Min}
+        userData={{ surface: 'sidewalk' }}
+      >
+        {sidewalkMeshes.map((trimesh) => (
+          <TrimeshCollider
+            key={trimesh.key}
+            args={[trimesh.vertices, trimesh.indices]}
+            friction={0}
+          />
+        ))}
+      </RigidBody>
+      <RigidBody
+        type="fixed"
+        colliders={false}
+        restitution={0}
+        userData={{ surface: 'ramp' }}
+      >
+        {rampMeshes.map((trimesh) => (
+          <TrimeshCollider
+            key={trimesh.key}
+            args={[trimesh.vertices, trimesh.indices]}
+            friction={trimesh.friction}
+          />
+        ))}
+      </RigidBody>
+      <RigidBody
+        type="fixed"
+        colliders={false}
+        restitution={0.08}
+        friction={0.05}
+        frictionCombineRule={CoefficientCombineRule.Min}
+        userData={{ surface: 'barrier' }}
+      >
+        {buildingCuboids.map((cuboid) => (
+          <CuboidCollider
+            key={cuboid.key}
+            args={cuboid.args}
+            position={cuboid.position}
+            quaternion={cuboid.quaternion}
+          />
+        ))}
+        {barrierMeshes.map((trimesh) => (
+          <TrimeshCollider
+            key={trimesh.key}
+            args={[trimesh.vertices, trimesh.indices]}
+            friction={trimesh.friction}
+          />
+        ))}
+      </RigidBody>
+    </>
+  )
+})
+
+interface SeatedDriverProps {
+  steerAngleRef: React.RefObject<number>
+  seatPosition: [number, number, number]
+  seatScale: number
+  cloneRig?: boolean
+}
+
+/**
+ * Seats `biker_rigged_tpose.glb` inside the vehicle cabin, hands gripping the
+ * steering wheel, legs in the pedal footwell, and head/arms turning with steer.
+ */
+function SeatedDriver({
+  steerAngleRef,
+  seatPosition,
+  seatScale,
+  cloneRig = false,
+}: SeatedDriverProps) {
+  const { scene } = useGLTF(BIKER_MODEL_URL)
+  const driverScene = useMemo(
+    () => (cloneRig ? SkeletonUtils.clone(scene) : scene),
+    [scene, cloneRig],
+  )
+  const bonesRef = useRef<Record<string, Object3D>>({})
+
+  useEffect(() => {
+    const bones: Record<string, Object3D> = {}
+
+    driverScene.traverse((obj) => {
+      if (obj.name) bones[obj.name] = obj
+      if (obj instanceof Mesh) {
+        obj.castShadow = true
+        obj.receiveShadow = true
+        obj.frustumCulled = false
+      }
+    })
+
+    if (bones.Spine) bones.Spine.rotation.set(-0.2, 0, 0)
+    if (bones.Spine1) bones.Spine1.rotation.set(-0.06, 0, 0)
+    if (bones.Spine2) bones.Spine2.rotation.set(0, 0, 0)
+    if (bones.Neck) bones.Neck.rotation.set(0, 0, 0)
+    if (bones.Head) bones.Head.rotation.set(0, 0, 0)
+
+    if (bones.LeftUpLeg) {
+      bones.LeftUpLeg.rotation.order = 'XYZ'
+      bones.LeftUpLeg.rotation.set(-1.68, 0.06, -0.04)
+    }
+    if (bones.RightUpLeg) {
+      bones.RightUpLeg.rotation.order = 'XYZ'
+      bones.RightUpLeg.rotation.set(-1.68, -0.06, 0.04)
+    }
+    if (bones.LeftLeg) bones.LeftLeg.rotation.set(0.48, 0, 0)
+    if (bones.RightLeg) bones.RightLeg.rotation.set(0.48, 0, 0)
+    if (bones.LeftFoot) bones.LeftFoot.rotation.set(-0.4, 0, 0)
+    if (bones.RightFoot) bones.RightFoot.rotation.set(-0.4, 0, 0)
+
+    if (bones.LeftShoulder) bones.LeftShoulder.rotation.set(0, -0.18, -0.08)
+    if (bones.RightShoulder) bones.RightShoulder.rotation.set(0, 0.18, 0.08)
+    if (bones.LeftArm) {
+      bones.LeftArm.rotation.order = 'YXZ'
+      bones.LeftArm.rotation.set(-0.12, -1.08, -0.58)
+    }
+    if (bones.RightArm) {
+      bones.RightArm.rotation.order = 'YXZ'
+      bones.RightArm.rotation.set(-0.12, 1.08, 0.58)
+    }
+    if (bones.LeftForeArm) bones.LeftForeArm.rotation.set(0, -0.44, 0)
+    if (bones.RightForeArm) bones.RightForeArm.rotation.set(0, 0.44, 0)
+    if (bones.LeftHand) {
+      bones.LeftHand.rotation.order = 'XYZ'
+      bones.LeftHand.rotation.set(0.45, 0, -0.25)
+    }
+    if (bones.RightHand) {
+      bones.RightHand.rotation.order = 'XYZ'
+      bones.RightHand.rotation.set(0.45, 0, 0.25)
+    }
+
+    bonesRef.current = bones
+  }, [driverScene])
+
+  useFrame(() => {
+    const steer = steerAngleRef.current
+    const { Head, Spine2, LeftArm, RightArm } = bonesRef.current
+
+    if (Head) Head.rotation.y = steer * 0.4
+    if (Spine2) Spine2.rotation.y = steer * 0.16
+    if (LeftArm) LeftArm.rotation.x = -0.12 - steer * 0.32
+    if (RightArm) RightArm.rotation.x = -0.12 + steer * 0.32
+  })
+
+  return <primitive object={driverScene} position={seatPosition} scale={seatScale} />
+}
+
+interface HeroDriveVehicleProps {
+  vehicleId: VehicleId
+  selectedMode: GameModeId
+  started: boolean
+  raceSessionId: number
+  cameraMode: DrivingCameraMode
+  onCycleCamera: () => void
+  trackCurveRef: React.RefObject<CatmullRomCurve3 | null>
+  splineProgressRef: React.RefObject<number>
+  playerRaceProgressRef: React.RefObject<number>
+  playerWorldPosRef: React.RefObject<{ x: number; y: number; z: number }>
+  driftEmitRef: React.RefObject<DriftEmitState>
+  nitroEmitRef: React.RefObject<NitroEmitState>
+  pendingBoostPadQueueRef: React.RefObject<BoostPadConfig[]>
+  trafficStatesRef: React.RefObject<TrafficRuntimeState[]>
+  racePausedRef: React.RefObject<boolean>
+  sparkQueueRef: React.RefObject<SparkBurstRequest[]>
+  pendingPoleSmashRef: React.RefObject<
+    Array<{ kind: StreetPoleKind; pos: [number, number, number]; speed: number }>
+  >
+  sunLightRef: React.RefObject<Object3D | null>
+  sunTarget: Object3D
+  onCinematicChange: (label: string) => void
+  onTelemetryChange: (speedKmh: number, driftDegrees: number) => void
+  onModeHudChange: (state: ModeHudState) => void
+}
+
+function HeroDriveVehicle({
+  vehicleId,
+  selectedMode,
+  started,
+  raceSessionId,
+  cameraMode,
+  onCycleCamera,
+  trackCurveRef,
+  splineProgressRef,
+  playerRaceProgressRef,
+  playerWorldPosRef,
+  driftEmitRef,
+  nitroEmitRef,
+  pendingBoostPadQueueRef,
+  trafficStatesRef,
+  racePausedRef,
+  sparkQueueRef,
+  pendingPoleSmashRef,
+  sunLightRef,
+  sunTarget,
+  onCinematicChange,
+  onTelemetryChange,
+  onModeHudChange,
+}: HeroDriveVehicleProps) {
+  const { rapier, world } = useRapier()
+  const vehicle = VEHICLE_BY_ID[vehicleId]
+  const dynamics = useMemo(() => computeVehicleDynamics(vehicle), [vehicle])
+  const { scene } = useGLTF(vehicle.modelUrl)
+
+  const { damageRig, lightsRig, displayScene, groundOffsetY, parts, hulls, cockpitAnchor } = useMemo(() => {
+    const rig = prepareDamageableCar(scene)
+    const clonedRoot = rig.rootScene
+    const lights = buildVehicleLightsRig(clonedRoot, rig.clonedMaterials)
+
+    const found: {
+      fl?: Object3D
+      fr?: Object3D
+      rl?: Object3D
+      rr?: Object3D
+      steeringWheel?: Object3D
+    } = {}
+
+    const glassBox = new Box3()
+    const childBox = new Box3()
+
+    clonedRoot.traverse((obj) => {
+      if (obj instanceof Mesh) {
+        const m = Array.isArray(obj.material) ? obj.material[0] : obj.material
+        if (m?.name === 'Glass') {
+          obj.geometry.computeBoundingBox()
+          if (obj.geometry.boundingBox) {
+            childBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld)
+            glassBox.union(childBox)
+          }
+        }
+      }
+      if (obj.name === 'Wheel_FL') {
+        obj.rotation.order = 'YXZ'
+        found.fl = obj
+      } else if (obj.name === 'Wheel_FR') {
+        obj.rotation.order = 'YXZ'
+        found.fr = obj
+      } else if (obj.name === 'Wheel_RL') {
+        found.rl = obj
+      } else if (obj.name === 'Wheel_RR') {
+        found.rr = obj
+      } else if (obj.name === 'Steering_Wheel') {
+        found.steeringWheel = obj
+      }
+    })
+
+    const box = new Box3().setFromObject(clonedRoot)
+    const offset = Number.isFinite(box.min.y) ? -box.min.y : 0
+
+    // Measure steering wheel & windshield vertical center for wide inside-car POV
+    const swLocal = new Vector3(vehicle.driverSeat.position[0], 0.78, 0.2)
+    if (found.steeringWheel) {
+      found.steeringWheel.getWorldPosition(swLocal)
+    }
+    const eyeY = !glassBox.isEmpty()
+      ? glassBox.min.y + (glassBox.max.y - glassBox.min.y) * 0.44
+      : swLocal.y + 0.3
+
+    return {
+      damageRig: rig,
+      lightsRig: lights,
+      displayScene: clonedRoot,
+      groundOffsetY: offset,
+      parts: found,
+      hulls: getVehicleGeometryHulls(scene),
+      cockpitAnchor: new Vector3(swLocal.x, eyeY, swLocal.z - 0.18),
+    }
+  }, [scene, vehicle])
+
+  useEffect(() => {
+    return () => {
+      racingAudio.setDrivingActive(false)
+      disposeCarDamageRig(damageRig)
+    }
+  }, [damageRig])
+
+  const bodyRef = useRef<RapierRigidBody>(null)
+  const playerVisualRef = useRef<Object3D>(null)
+  const autoColliderRef = useRef<RapierRigidBody>(null)
+  const autoCarRef = useRef<Object3D>(null)
+  const suspensionGroupRef = useRef<Object3D>(null)
+  const poseRef = useRef({ x: -130, y: 0.1 + groundOffsetY, z: 150, yaw: Math.PI / 2 })
+  const smoothYawRef = useRef<number | null>(null)
+  const camYawRef = useRef(Math.PI / 2)
+  const driftBlendRef = useRef(0)
+  const smoothChasePivotRef = useRef(new Vector3(-130, 0.1, 150))
+  const autoDriftSlipRef = useRef(0)
+  const steerAngleRef = useRef(0)
+  const wheelVisualSteerRef = useRef(0)
+  const wheelSpinRef = useRef(0)
+  const bodyRollRef = useRef(0)
+  const bodyPitchRef = useRef(0)
+  const rampPitchRef = useRef(0)
+  const curbRollRef = useRef(0)
+  const visualSinkRef = useRef(0)
+  const airTimeRef = useRef(0)
+  const isAirborneRef = useRef(false)
+  const autoYRef = useRef(0.1)
+  const autoVyRef = useRef(0)
+  const autoAirborneRef = useRef(false)
+  const impactShakeRef = useRef(0)
+  const lastCrashSparkRef = useRef(-10)
+  const shotIndexRef = useRef(0)
+  const shotTimerRef = useRef(0)
+  const smoothLookRef = useRef(new Vector3(-130, 1, 153))
+  const currentSpeedRef = useRef(0)
+  const lastCmdSpeedRef = useRef(0)
+  const rpmRef = useRef(0.95)
+  const gearRef = useRef('1')
+  const lastCountdownPipRef = useRef(0)
+  const passHornRef = useRef<Map<string, { prevFwdDot: number; cooldownUntil: number }>>(new Map())
+  const velXZRef = useRef({ x: 0, z: 0 })
+  const lastReportedRef = useRef({ speed: -1, drift: -1 })
+  const headingRef = useRef(Math.PI / 2)
+  const needsGridSnapRef = useRef(false)
+  const carImpactPreserveRef = useRef<{
+    fwdSpeed: number
+    pushVx: number
+    pushVz: number
+    yawKick: number
+    until: number
+  } | null>(null)
+  const nitroStateRef = useRef(createNitroState())
+  const comboStateRef = useRef(createComboState())
+  const brakingActiveRef = useRef(false)
+  const reversingActiveRef = useRef(false)
+  const nitroTailRef = useRef<{ active: boolean; strength: number }>({ active: false, strength: 0 })
+  const keysRef = useRef<Record<string, boolean>>({})
+  const modeTrackerRef = useRef({
+    elapsed: 0,
+    distanceMeters: 0,
+    score: 0,
+    nearMisses: 0,
+    lap: 1,
+    cumulativeProgress: 0,
+    lastCurveT: 0.976,
+    bannerTimer: 0,
+    bannerText: null as string | null,
+    bannerSeq: 0,
+    lastEmitTime: 0,
+    raceFinished: false,
+    finishTimeSec: null as number | null,
+    bestFinishPos: 1,
+  })
+  const curveSamplesRef = useRef<Vector3[] | null>(null)
+
+  // Reusable scratch vectors to avoid per-frame allocations
+  const scratchPos = useMemo(() => new Vector3(), [])
+  const scratchTangent = useMemo(() => new Vector3(), [])
+  const scratchNextTangent = useMemo(() => new Vector3(), [])
+  const scratchRight = useMemo(() => new Vector3(), [])
+  const scratchViewDir = useMemo(() => new Vector3(), [])
+  const scratchScreenRight = useMemo(() => new Vector3(), [])
+  const scratchCamPos = useMemo(() => new Vector3(), [])
+  const scratchLookTarget = useMemo(() => new Vector3(), [])
+  const scratchEuler = useMemo(() => new Euler(0, 0, 0, 'YXZ'), [])
+  const scratchQuat = useMemo(() => new Quaternion(), [])
+  const cockpitSuspEuler = useMemo(() => new Euler(0, 0, 0, 'YXZ'), [])
+  const cockpitSuspQuat = useMemo(() => new Quaternion(), [])
+  const startedRef = useRef(started)
+  startedRef.current = started
+  const onCycleCameraRef = useRef(onCycleCamera)
+  onCycleCameraRef.current = onCycleCamera
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      keysRef.current[e.code] = true
+      if (e.code === 'KeyC' && !e.repeat && startedRef.current) {
+        onCycleCameraRef.current()
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysRef.current[e.code] = false
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [])
+
+  // Sync initial pose when toggling between cinematic autopilot and playable drive
+  useEffect(() => {
+    if (!started) {
+      racingAudio.setDrivingActive(false)
+      shotTimerRef.current = 0
+      rpmRef.current = 2.4
+      gearRef.current = '2'
+      smoothYawRef.current = null
+      autoDriftSlipRef.current = 0
+      autoYRef.current = 0.1
+      autoVyRef.current = 0
+      autoAirborneRef.current = false
+      rampPitchRef.current = 0
+      curbRollRef.current = 0
+      visualSinkRef.current = 0
+      lastCmdSpeedRef.current = 0
+      airTimeRef.current = 0
+      isAirborneRef.current = false
+      racePausedRef.current = false
+      onCinematicChange(CINEMATIC_SHOTS[shotIndexRef.current].label)
+    } else {
+      const curve = trackCurveRef.current
+      if (selectedMode === 'race' && curve) {
+        // Line player up at staggered P5 grid slot behind the 4 bots & Start/Finish line
+        const gridT = 0.976
+        const gridPt = curve.getPointAt(gridT)
+        const gridTan = curve.getTangentAt(gridT).normalize()
+        const gridLeft = new Vector3().crossVectors(WORLD_UP, gridTan).normalize()
+        gridPt.addScaledVector(gridLeft, -2.4)
+        const gridYaw = Math.atan2(gridTan.x, gridTan.z)
+
+        poseRef.current = {
+          x: gridPt.x,
+          y: gridPt.y + groundOffsetY,
+          z: gridPt.z,
+          yaw: gridYaw,
+        }
+        const initProgress = wrappedProgressOffset(gridT, START_LINE_T)
+        splineProgressRef.current = gridT
+        playerRaceProgressRef.current = initProgress
+        headingRef.current = gridYaw
+        currentSpeedRef.current = 0
+        velXZRef.current = { x: 0, z: 0 }
+        racePausedRef.current = true
+        modeTrackerRef.current = {
+          elapsed: 0,
+          distanceMeters: 0,
+          score: 0,
+          nearMisses: 0,
+          lap: 1,
+          cumulativeProgress: initProgress,
+          lastCurveT: gridT,
+          bannerTimer: 0,
+          bannerText: null,
+          bannerSeq: 0,
+          lastEmitTime: -1,
+          raceFinished: false,
+          finishTimeSec: null,
+          bestFinishPos: 5,
+        }
+        onModeHudChange({
+          countdown: 1,
+          lap: 1,
+          totalLaps: RACE_TOTAL_LAPS,
+          position: 5,
+          totalRacers: 5,
+          score: 0,
+          nearMisses: 0,
+          distanceKm: 0,
+          elapsedSec: 0,
+          bannerText: null,
+          bannerSeq: 0,
+          raceFinished: false,
+          bestCombo: 1,
+          standings: [],
+        })
+      } else {
+        const yaw = poseRef.current.yaw
+        headingRef.current = yaw
+        velXZRef.current = {
+          x: Math.sin(yaw) * currentSpeedRef.current,
+          z: Math.cos(yaw) * currentSpeedRef.current,
+        }
+        racePausedRef.current = false
+        modeTrackerRef.current = {
+          elapsed: 0,
+          distanceMeters: 0,
+          score: 0,
+          nearMisses: 0,
+          lap: 1,
+          cumulativeProgress: 0,
+          lastCurveT: splineProgressRef.current,
+          bannerTimer: 1.4,
+          bannerText:
+            selectedMode === 'wrong-side' ? 'WRONG SIDE • DODGE TRAFFIC!' : 'HIGHWAY RUSH!',
+          bannerSeq: 1,
+          lastEmitTime: -1,
+          raceFinished: false,
+          finishTimeSec: null,
+          bestFinishPos: 1,
+        }
+        onModeHudChange({
+          countdown: 0,
+          lap: 1,
+          totalLaps: RACE_TOTAL_LAPS,
+          position: 1,
+          totalRacers: 1,
+          score: 0,
+          nearMisses: 0,
+          distanceKm: 0,
+          elapsedSec: 0,
+          bannerText: modeTrackerRef.current.bannerText,
+          bannerSeq: modeTrackerRef.current.bannerSeq,
+          raceFinished: false,
+          bestCombo: 1,
+          standings: [],
+        })
+      }
+      // Reset ramp & stunt state on mode start or race restart
+      needsGridSnapRef.current = selectedMode === 'race'
+      if (bodyRef.current && selectedMode === 'race') {
+        const rb = bodyRef.current
+        const p = poseRef.current
+        rb.setTranslation({ x: p.x, y: p.y, z: p.z }, true)
+        scratchEuler.set(0, p.yaw, 0)
+        scratchQuat.setFromEuler(scratchEuler)
+        rb.setRotation(
+          { x: scratchQuat.x, y: scratchQuat.y, z: scratchQuat.z, w: scratchQuat.w },
+          true,
+        )
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true)
+        needsGridSnapRef.current = false
+      }
+      rampPitchRef.current = 0
+      curbRollRef.current = 0
+      visualSinkRef.current = 0
+      lastCmdSpeedRef.current = 0
+      airTimeRef.current = 0
+      isAirborneRef.current = false
+      driftBlendRef.current = 0
+      carImpactPreserveRef.current = null
+      camYawRef.current = poseRef.current.yaw
+      smoothChasePivotRef.current.set(
+        poseRef.current.x,
+        poseRef.current.y - groundOffsetY,
+        poseRef.current.z,
+      )
+      impactShakeRef.current = 0
+      pendingPoleSmashRef.current = []
+      resetCarDamage(damageRig)
+      resetNitroState(nitroStateRef.current, dynamics.nitroConfig)
+      resetComboState(comboStateRef.current)
+      brakingActiveRef.current = false
+      reversingActiveRef.current = false
+      nitroTailRef.current.active = false
+      nitroTailRef.current.strength = 0
+      if (nitroEmitRef.current) nitroEmitRef.current.active = false
+      pendingBoostPadQueueRef.current = []
+      liveHudTelemetry.nitro = {
+        percent: 100,
+        active: false,
+        fromPad: false,
+        cooldown: false,
+        emptyFlash: false,
+        strength: 0,
+        gainFlash: 0,
+      }
+      liveHudTelemetry.combo = {
+        multiplier: 1,
+        timerRatio: 0,
+        activeDriftPts: 0,
+        actionLabel: null,
+      }
+      rpmRef.current = 0.95
+      gearRef.current = '1'
+      liveHudTelemetry.player = {
+        x: poseRef.current.x,
+        z: poseRef.current.z,
+        yaw: poseRef.current.yaw,
+        speedKmh: 0,
+        gear: '1',
+        rpm: 0.95,
+        driftDeg: 0,
+      }
+      lastReportedRef.current = { speed: -1, drift: -1 }
+      lastCountdownPipRef.current = 0
+      passHornRef.current.clear()
+    }
+  }, [
+    started,
+    selectedMode,
+    raceSessionId,
+    groundOffsetY,
+    damageRig,
+    trackCurveRef,
+    splineProgressRef,
+    playerRaceProgressRef,
+    racePausedRef,
+    onCinematicChange,
+    onModeHudChange,
+  ])
+
+  useFrame((state, rawDelta) => {
+    const trackCurve = trackCurveRef.current
+    if (!trackCurve) return
+
+    const dt = Math.min(0.05, rawDelta)
+    let targetRoll = 0
+    let targetPitch = 0
+    let driftIntensity = 0
+    let moveYaw = poseRef.current.yaw
+
+    if (!started) {
+      // --- MENU AUTOPILOT WITH DRIFT SLIP, COUNTER-STEER & BODY ROLL ---
+      const carObj = autoCarRef.current
+      if (!carObj) return
+
+      const curveLen = trackCurve.getLength()
+      const t = splineProgressRef.current
+      trackCurve.getTangentAt(t % 1, scratchTangent).normalize()
+      trackCurve.getTangentAt((t + 0.016) % 1, scratchNextTangent).normalize()
+
+      const turnCross =
+        scratchTangent.x * scratchNextTangent.z - scratchTangent.z * scratchNextTangent.x
+      const cornerFactor = Math.min(1, Math.abs(turnCross) * 6.5)
+      const targetSpeed = 37 - cornerFactor * 16 // 21..37 m/s (~75-133 km/h showcase sweep across gears 2-4)
+      const prevSpeed = currentSpeedRef.current
+      currentSpeedRef.current +=
+        (targetSpeed - currentSpeedRef.current) * (1 - Math.exp(-4 * dt))
+      const accel = (currentSpeedRef.current - prevSpeed) / Math.max(dt, 0.001)
+
+      const nextT = (t + (currentSpeedRef.current * dt) / curveLen) % 1
+      splineProgressRef.current = nextT
+
+      trackCurve.getPointAt(nextT, scratchPos)
+      trackCurve.getTangentAt(nextT, scratchTangent).normalize()
+
+      const pathYaw = Math.atan2(scratchTangent.x, scratchTangent.z)
+      if (smoothYawRef.current === null) {
+        smoothYawRef.current = pathYaw
+      } else {
+        let diff = pathYaw - smoothYawRef.current
+        while (diff > Math.PI) diff -= Math.PI * 2
+        while (diff < -Math.PI) diff += Math.PI * 2
+        smoothYawRef.current += diff * (1 - Math.exp(-10 * dt))
+      }
+
+      // Kick tail sideways around corners for realistic drifting motion
+      const desiredSlip = cornerFactor > 0.08 ? -Math.sign(turnCross) * cornerFactor * 0.42 : 0
+      autoDriftSlipRef.current +=
+        (desiredSlip - autoDriftSlipRef.current) * (1 - Math.exp(-5.5 * dt))
+
+      const carYaw = smoothYawRef.current + autoDriftSlipRef.current
+      moveYaw = smoothYawRef.current
+
+      // Follow drivable road, sidewalk & ramp surface height cleanly (ignoring track barriers)
+      const fwdXAuto = Math.sin(carYaw)
+      const fwdZAuto = Math.cos(carYaw)
+      const leftXAuto = Math.cos(carYaw)
+      const leftZAuto = -Math.sin(carYaw)
+      const autoSample = sampleVehicleGroundSurface(
+        world,
+        rapier,
+        autoColliderRef.current ?? undefined,
+        scratchPos.x,
+        scratchPos.z,
+        autoYRef.current,
+        fwdXAuto,
+        fwdZAuto,
+        leftXAuto,
+        leftZAuto,
+      )
+      const frontGY = autoSample.frontY > -900 ? autoSample.frontY : 0.1
+      const rearGY = autoSample.rearY > -900 ? autoSample.rearY : 0.1
+      const supportY = autoSample.hasHit ? autoSample.physicsSupportY : 0.1
+      const onAutoRamp = autoSample.onRamp
+      curbRollRef.current +=
+        (autoSample.curbRollRad - curbRollRef.current) * (1 - Math.exp(-16 * dt))
+      visualSinkRef.current +=
+        (autoSample.visualSinkOffset - visualSinkRef.current) * (1 - Math.exp(-16 * dt))
+
+      // Grounded ramp/road tracking in autopilot (zero artificial jump pop or flips)
+      if (autoYRef.current > supportY + 0.14) {
+        autoAirborneRef.current = true
+        autoVyRef.current -= (16 + currentSpeedRef.current * 0.25) * dt
+        autoYRef.current += autoVyRef.current * dt
+        if (autoYRef.current <= supportY) {
+          autoYRef.current = supportY
+          autoVyRef.current = 0
+          autoAirborneRef.current = false
+          bodyPitchRef.current += 0.065
+        }
+        const dropPitch = Math.max(-0.22, Math.min(0.24, -autoVyRef.current * 0.025))
+        rampPitchRef.current += (dropPitch - rampPitchRef.current) * (1 - Math.exp(-8 * dt))
+      } else {
+        autoAirborneRef.current = false
+        autoVyRef.current = 0
+        autoYRef.current += (supportY - autoYRef.current) * (1 - Math.exp(-26 * dt))
+        const slopeAngle = Math.max(-0.46, Math.min(0.46, Math.atan2(frontGY - rearGY, 3.0)))
+        const targetSlopePitch = onAutoRamp ? -slopeAngle : 0
+        rampPitchRef.current +=
+          (targetSlopePitch - rampPitchRef.current) * (1 - Math.exp(-14 * dt))
+      }
+
+      scratchPos.y = autoYRef.current
+      carObj.position.set(scratchPos.x, scratchPos.y + groundOffsetY, scratchPos.z)
+      carObj.rotation.order = 'YXZ'
+      carObj.rotation.set(0, carYaw, 0)
+
+      if (autoColliderRef.current) {
+        scratchEuler.set(0, carYaw, 0)
+        scratchQuat.setFromEuler(scratchEuler)
+        autoColliderRef.current.setNextKinematicTranslation({
+          x: scratchPos.x,
+          y: scratchPos.y + groundOffsetY,
+          z: scratchPos.z,
+        })
+        autoColliderRef.current.setNextKinematicRotation({
+          x: scratchQuat.x,
+          y: scratchQuat.y,
+          z: scratchQuat.z,
+          w: scratchQuat.w,
+        })
+      }
+
+      poseRef.current = {
+        x: scratchPos.x,
+        y: scratchPos.y + groundOffsetY,
+        z: scratchPos.z,
+        yaw: carYaw,
+      }
+      playerWorldPosRef.current.x = scratchPos.x
+      playerWorldPosRef.current.y = scratchPos.y
+      playerWorldPosRef.current.z = scratchPos.z
+      nitroTailRef.current.active = false
+      nitroTailRef.current.strength = 0
+      if (nitroEmitRef.current) nitroEmitRef.current.active = false
+
+      // Camera tracks smoothed road direction so the drifting side profile shines
+      scratchTangent.set(Math.sin(moveYaw), 0, Math.cos(moveYaw))
+      scratchRight.crossVectors(WORLD_UP, scratchTangent).normalize()
+
+      // Counter-steer front tires into the slide
+      const desiredSteer = Math.max(
+        -0.48,
+        Math.min(0.48, -turnCross * 1.4 - autoDriftSlipRef.current * 0.95),
+      )
+      steerAngleRef.current += (desiredSteer - steerAngleRef.current) * (1 - Math.exp(-8 * dt))
+      wheelVisualSteerRef.current = steerAngleRef.current
+
+      // Suspension lean & pitch
+      targetRoll = Math.max(-0.08, Math.min(0.08, -turnCross * 0.24 - autoDriftSlipRef.current * 0.09))
+      targetPitch = Math.max(-0.035, Math.min(0.035, -accel * 0.0025))
+      driftIntensity = Math.min(1, Math.max(0, (Math.abs(autoDriftSlipRef.current) - 0.1) / 0.28))
+
+      const autoBraking = accel < -2.2
+      brakingActiveRef.current = autoBraking
+      reversingActiveRef.current = false
+      updateVehicleLightsMaterials(lightsRig, {
+        braking: autoBraking,
+        reversing: false,
+      })
+
+      velXZRef.current = {
+        x: scratchTangent.x * currentSpeedRef.current,
+        z: scratchTangent.z * currentSpeedRef.current,
+      }
+
+      shotTimerRef.current += dt
+      if (shotTimerRef.current >= SHOT_DURATION_SEC) {
+        shotTimerRef.current = 0
+        shotIndexRef.current = (shotIndexRef.current + 1) % CINEMATIC_SHOTS.length
+        onCinematicChange(CINEMATIC_SHOTS[shotIndexRef.current].label)
+      }
+
+      const shot = CINEMATIC_SHOTS[shotIndexRef.current]
+      scratchCamPos
+        .copy(scratchPos)
+        .addScaledVector(scratchTangent, shot.forward)
+        .addScaledVector(scratchRight, shot.right)
+        .addScaledVector(WORLD_UP, shot.up)
+
+      scratchViewDir.subVectors(scratchPos, scratchCamPos).normalize()
+      scratchScreenRight.crossVectors(scratchViewDir, WORLD_UP).normalize()
+      const camDist = scratchCamPos.distanceTo(scratchPos)
+
+      scratchLookTarget
+        .copy(scratchPos)
+        .addScaledVector(WORLD_UP, 0.85)
+        .addScaledVector(scratchScreenRight, -camDist * shot.rightFrameRatio)
+
+      const persp = state.camera as { fov?: number; updateProjectionMatrix?: () => void }
+      if (persp.fov !== undefined && Math.abs(persp.fov - shot.fov) > 0.2) {
+        persp.fov += (shot.fov - persp.fov) * (1 - Math.exp(-8 * dt))
+        persp.updateProjectionMatrix?.()
+      }
+
+      state.camera.position.copy(scratchCamPos)
+      smoothLookRef.current.copy(scratchLookTarget)
+      state.camera.lookAt(smoothLookRef.current)
+    } else {
+      // --- ACTIVE GAMEPLAY DRIVE WITH REAL 2D LATERAL TIRE GRIP & DRIFT PHYSICS ---
+      const rb = bodyRef.current
+      if (!rb) return
+
+      if (needsGridSnapRef.current) {
+        const p = poseRef.current
+        rb.setTranslation({ x: p.x, y: p.y, z: p.z }, true)
+        scratchEuler.set(0, p.yaw, 0)
+        scratchQuat.setFromEuler(scratchEuler)
+        rb.setRotation(
+          { x: scratchQuat.x, y: scratchQuat.y, z: scratchQuat.z, w: scratchQuat.w },
+          true,
+        )
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true)
+        needsGridSnapRef.current = false
+      }
+
+      const keys = keysRef.current
+      const tracker = modeTrackerRef.current
+      tracker.elapsed += dt
+
+      // Handle 1 - 2 - 3 - GO! pre-race countdown in Race mode
+      let countdownNum = 0
+      if (selectedMode === 'race') {
+        if (tracker.elapsed < RACE_COUNTDOWN_TOTAL_SEC) {
+          countdownNum = Math.min(3, Math.floor(tracker.elapsed / RACE_COUNTDOWN_STEP_SEC) + 1)
+          racePausedRef.current = true
+          if (countdownNum !== lastCountdownPipRef.current) {
+            lastCountdownPipRef.current = countdownNum
+            racingAudio.playCountdownPip(false)
+          }
+        } else {
+          if (racePausedRef.current) {
+            racePausedRef.current = false
+            tracker.bannerText = 'GO!'
+            tracker.bannerTimer = 1.0
+            tracker.bannerSeq += 1
+            if (lastCountdownPipRef.current !== -1) {
+              lastCountdownPipRef.current = -1
+              racingAudio.playCountdownPip(true)
+            }
+          }
+        }
+      }
+
+      if (tracker.bannerTimer > 0) {
+        tracker.bannerTimer = Math.max(0, tracker.bannerTimer - dt)
+        if (tracker.bannerTimer === 0) {
+          tracker.bannerText = null
+        }
+      }
+
+      const driveInput = readMergedDriveInput(keys)
+      const isLocked = countdownNum > 0 || tracker.raceFinished
+      const throttle = isLocked ? 0 : driveInput.throttle
+      const steerInput = tracker.raceFinished ? 0 : driveInput.steer
+      const handbrake = !isLocked && driveInput.handbrake
+
+      // Process any track boost pad sensor triggers cleanly before stepping nitro
+      const padQueue = pendingBoostPadQueueRef.current
+      while (padQueue.length > 0) {
+        const hitPad = padQueue.shift()!
+        if (!isLocked) {
+          const { startedNow } = activatePadBoost(
+            nitroStateRef.current,
+            hitPad.boostDuration,
+            hitPad.boostStrength,
+            dynamics.nitroConfig,
+          )
+          tracker.bannerText = 'BOOST PAD!'
+          tracker.bannerTimer = 0.85
+          tracker.bannerSeq += 1
+          if (startedNow) {
+            racingAudio.playNitroActivate(true)
+          }
+        }
+      }
+
+      // Read real velocity from Rapier (preserves collision bounce/deflection)
+      const rbVel = rb.linvel()
+      let vx = rbVel.x
+      let vz = rbVel.z
+
+      // On car-to-car accidents, keep player speed up cleanly and apply lateral deflection bounce
+      const preserve = carImpactPreserveRef.current
+      if (preserve) {
+        if (performance.now() / 1000 <= preserve.until) {
+          const curMag = Math.hypot(vx, vz)
+          const minTargetMag = Math.abs(preserve.fwdSpeed) * 0.96
+          if (curMag < minTargetMag) {
+            const hFwdX = Math.sin(headingRef.current)
+            const hFwdZ = Math.cos(headingRef.current)
+            vx = hFwdX * preserve.fwdSpeed + preserve.pushVx
+            vz = hFwdZ * preserve.fwdSpeed + preserve.pushVz
+          } else {
+            vx += preserve.pushVx * 0.35
+            vz += preserve.pushVz * 0.35
+          }
+          headingRef.current += preserve.yawKick * 0.35
+        }
+        carImpactPreserveRef.current = null
+      }
+
+      const fwdX = Math.sin(headingRef.current)
+      const fwdZ = Math.cos(headingRef.current)
+      // Car local +X is LEFT when facing +Z
+      const leftX = Math.cos(headingRef.current)
+      const leftZ = -Math.sin(headingRef.current)
+
+      // Smooth barrier/wall glancing deflection if holding gas while front bumper is pinched
+      const rbActualSpeed = Math.hypot(vx, vz)
+      if (
+        !preserve &&
+        !isLocked &&
+        !handbrake &&
+        throttle > 0 &&
+        lastCmdSpeedRef.current > 2.5 &&
+        rbActualSpeed < lastCmdSpeedRef.current * 0.68
+      ) {
+        const curPosNow = rb.translation()
+        const barrierOnly = (col: {
+          parent: () => { bodyType: () => number; userData?: unknown } | null
+        }) =>
+          col.parent()?.bodyType() === rapier.RigidBodyType.Fixed &&
+          getColliderSurface(col) === 'barrier'
+
+        const probeWall = (ox: number, oz: number, dx: number, dz: number, maxDist: number) =>
+          world.castRay(
+            new rapier.Ray({ x: ox, y: curPosNow.y + 0.55, z: oz }, { x: dx, y: 0, z: dz }),
+            maxDist,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            rb,
+            barrierOnly,
+          )
+
+        const hitFL = probeWall(curPosNow.x + leftX * 0.72, curPosNow.z + leftZ * 0.72, fwdX, fwdZ, 2.75)
+        const hitFR = probeWall(curPosNow.x - leftX * 0.72, curPosNow.z - leftZ * 0.72, fwdX, fwdZ, 2.75)
+        if (hitFL || hitFR) {
+          const leftDist = hitFL ? hitFL.timeOfImpact : 3.2
+          const rightDist = hitFR ? hitFR.timeOfImpact : 3.2
+          const clearSign = leftDist >= rightDist ? 1 : -1
+          headingRef.current += clearSign * Math.min(0.055, 2.4 * dt)
+          const minSlide = Math.min(8.5, Math.max(rbActualSpeed, lastCmdSpeedRef.current * 0.45))
+          vx = Math.sin(headingRef.current) * minSlide + clearSign * leftX * 1.4
+          vz = Math.cos(headingRef.current) * minSlide + clearSign * leftZ * 1.4
+        }
+      }
+
+      let forwardSpeed = vx * fwdX + vz * fwdZ
+      let leftSpeed = vx * leftX + vz * leftZ
+
+      const canNitroBoost = !isLocked && !handbrake && throttle >= 0 && forwardSpeed >= -1.0
+      const nitroStep = stepNitroSystem(
+        nitroStateRef.current,
+        {
+          shiftHeld: driveInput.nitro,
+          canBoost: canNitroBoost,
+          dt,
+        },
+        dynamics.nitroConfig,
+      )
+      if (nitroStep.justActivated) {
+        racingAudio.playNitroActivate(nitroStep.activatedFromPad)
+      }
+
+      // Smooth analog-feeling steering curve + continuous drift grip (no jerky cliff)
+      const handlingNorm = dynamics.handlingNorm
+      const speedNorm = Math.min(1, Math.abs(forwardSpeed) / 5.5)
+      const maxSteerRad =
+        dynamics.maxSteerRad / (1 + Math.pow(Math.abs(forwardSpeed) / 54, 1.25))
+      const steerRate =
+        Math.abs(steerInput) > 0.05
+          ? dynamics.steerResponseRate - Math.min(2.2, Math.abs(forwardSpeed) / 24)
+          : dynamics.steerReturnRate
+      steerAngleRef.current +=
+        (steerInput * maxSteerRad - steerAngleRef.current) * (1 - Math.exp(-steerRate * dt))
+      const steerRatio = Math.max(-1, Math.min(1, steerAngleRef.current / Math.max(0.01, maxSteerRad)))
+
+      const cornerLoad = Math.max(0, (Math.abs(steerRatio) * Math.abs(forwardSpeed) - 18) / 14)
+      const slipLoad = Math.max(0, (Math.abs(leftSpeed) - 2.0) / 4.8)
+      const targetDriftBlend = handbrake ? 1 : Math.min(1, Math.max(cornerLoad, slipLoad))
+      driftBlendRef.current += (targetDriftBlend - driftBlendRef.current) * (1 - Math.exp(-5.5 * dt))
+      const driftBlend = driftBlendRef.current
+
+      // Multi-band torque curve + calibrated quadratic aero drag equilibrium per vehicle tier
+      const airborneNow = isAirborneRef.current
+      const maxForward = dynamics.maxForwardMs
+      const activeMaxForward = maxForward + nitroStep.topSpeedBonusMs
+      const maxReverse = dynamics.maxReverseMs
+      let accelInput = 0
+
+      if (airborneNow) {
+        // Minimal aerodynamic drag during brief stunt air time
+        const airAero = 0.00045 * forwardSpeed * Math.abs(forwardSpeed)
+        forwardSpeed -= Math.sign(forwardSpeed) * airAero * dt
+      } else {
+        const speedAbs = Math.abs(forwardSpeed)
+        if (throttle > 0) {
+          if (forwardSpeed <= activeMaxForward) {
+            const speedRatio = Math.max(0, forwardSpeed) / Math.max(1, maxForward)
+            // Progressive clutch launch off the line -> peak mid-gear pull -> high-gear aero taper
+            const torqueCurve =
+              speedRatio < 0.14
+                ? 0.68 + (speedRatio / 0.14) * 0.4
+                : speedRatio < 0.38
+                  ? 1.08
+                  : Math.max(0.56, 1.08 - (speedRatio - 0.38) * 0.84)
+            const driveAccel =
+              dynamics.torqueAccelMs2 * torqueCurve * (1 - driftBlend * dynamics.driftThrottleLoss)
+            const accelAero = dynamics.aeroDragCoeff * forwardSpeed * speedAbs + dynamics.rollingResistMs2
+            forwardSpeed = Math.min(activeMaxForward, forwardSpeed + (driveAccel - accelAero) * dt)
+          } else {
+            // Smooth aerodynamic bleed when exiting nitro above natural top speed
+            const bleed = 4.6 + dynamics.aeroDragCoeff * speedAbs * speedAbs
+            forwardSpeed = Math.max(activeMaxForward, forwardSpeed - bleed * dt)
+          }
+          accelInput = 1
+        } else if (throttle < 0) {
+          if (forwardSpeed > 0.8) {
+            forwardSpeed = Math.max(
+              0,
+              forwardSpeed - (dynamics.brakeDecelMs2 + speedAbs * 0.25) * dt,
+            )
+          } else {
+            forwardSpeed = Math.max(maxReverse, forwardSpeed - 16 * dt)
+          }
+          accelInput = -1
+        } else {
+          // True speed-based coasting when gas is released:
+          // when nitro boost is active without W, skip engine braking so forward force propels cleanly
+          let decel: number
+          if (isLocked) {
+            decel = 22 + 0.0014 * speedAbs * speedAbs
+          } else if (handbrake) {
+            decel = 14 + 0.0012 * speedAbs * speedAbs
+          } else if (nitroStep.active) {
+            decel = 0.00045 * speedAbs * speedAbs
+          } else {
+            const lowSpeedSettle = speedAbs < 3.0 ? (1 - speedAbs / 3.0) * 0.65 : 0
+            const rollingResistance = dynamics.rollingResistMs2 + lowSpeedSettle
+            const engineDrag = speedAbs * 0.015
+            const aeroCoastDrag = (dynamics.aeroDragCoeff * 0.42) * speedAbs * speedAbs
+            decel = rollingResistance + engineDrag + aeroCoastDrag
+          }
+          if (speedAbs <= decel * dt) {
+            forwardSpeed = 0
+          } else {
+            forwardSpeed -= Math.sign(forwardSpeed) * decel * dt
+          }
+        }
+      }
+
+      if (!airborneNow && handbrake && forwardSpeed > 0.5) {
+        forwardSpeed = Math.max(0, forwardSpeed - 11.5 * dt)
+        accelInput = Math.min(accelInput, -0.6)
+      }
+
+      // Consistent cornering turn rate across all speeds with smooth weight-transfer turn-in
+      const brakeTurnBonus = accelInput < 0 && !handbrake ? 1.1 : 1.0
+      const driftTurnBoost = 1 + driftBlend * dynamics.driftTurnFactor + (handbrake ? 0.16 : 0)
+      const steerSign = forwardSpeed >= -0.5 ? 1 : -1
+      const baseMaxYaw = dynamics.baseMaxYawRate
+      const highSpeedYawScale =
+        1 - Math.min(0.28, Math.max(0, Math.abs(forwardSpeed) - 24) * (0.0085 - handlingNorm * 0.0022))
+      const yawRate = airborneNow
+        ? steerInput * 0.22
+        : steerRatio * baseMaxYaw * highSpeedYawScale * speedNorm * driftTurnBoost * brakeTurnBonus * steerSign
+      headingRef.current += yawRate * dt
+
+      const newFwdX = Math.sin(headingRef.current)
+      const newFwdZ = Math.cos(headingRef.current)
+      const newLeftX = Math.cos(headingRef.current)
+      const newLeftZ = -Math.sin(headingRef.current)
+
+      // Preserve world velocity vector while car nose rotates -> progressive lateral tire slip
+      vx = forwardSpeed * fwdX + leftSpeed * leftX
+      vz = forwardSpeed * fwdZ + leftSpeed * leftZ
+
+      // Project onto new heading & blend lateral grip smoothly without abrupt cliff changes
+      let newFwdSpeed = vx * newFwdX + vz * newFwdZ
+      let newLeftSpeed = vx * newLeftX + vz * newLeftZ
+
+      const normalGrip = dynamics.normalLateralGrip
+      const driftGrip = dynamics.driftLateralGrip
+      const blendedGroundGrip = normalGrip + (driftGrip - normalGrip) * driftBlend
+      const lowSpeedHandbrake = handbrake && Math.abs(newFwdSpeed) < 1.5
+      const lateralGrip = airborneNow
+        ? 0.35
+        : isLocked
+          ? 10.5
+          : handbrake && !lowSpeedHandbrake
+            ? 1.55
+            : blendedGroundGrip
+      newLeftSpeed *= Math.exp(-lateralGrip * dt)
+
+      if (!airborneNow && Math.abs(newLeftSpeed) > 2.4 && newFwdSpeed > 4) {
+        const slipScrub = Math.min(7.5, Math.abs(newLeftSpeed) * dynamics.driftScrubFactor)
+        newFwdSpeed = Math.max(0, newFwdSpeed - slipScrub * dt)
+      }
+
+      newLeftSpeed = Math.max(-18, Math.min(18, newLeftSpeed))
+
+      // Lock out micro-creep and lateral sliding when the car comes to a stop
+      const noDriveInput = Math.abs(throttle) < 0.05 && !nitroStep.active
+      if (!airborneNow && (isLocked || noDriveInput)) {
+        if (Math.abs(newFwdSpeed) < 0.32 && Math.abs(newLeftSpeed) < 0.42) {
+          newFwdSpeed = 0
+          newLeftSpeed = 0
+        }
+      }
+
+      vx = newFwdX * newFwdSpeed + newLeftX * newLeftSpeed
+      vz = newFwdZ * newFwdSpeed + newLeftZ * newLeftSpeed
+      velXZRef.current = { x: vx, z: vz }
+      currentSpeedRef.current = newFwdSpeed
+      lastCmdSpeedRef.current = Math.hypot(vx, vz)
+
+      // --- 5-POINT ROAD / SIDEWALK / RAMP TRACKING & ANTI-SINK RECOVERY ---
+      const curT = rb.translation()
+      const groundSample = sampleVehicleGroundSurface(
+        world,
+        rapier,
+        rb,
+        curT.x,
+        curT.z,
+        curT.y - groundOffsetY,
+        newFwdX,
+        newFwdZ,
+        newLeftX,
+        newLeftZ,
+      )
+      const frontGroundY = groundSample.frontY
+      const rearGroundY = groundSample.rearY
+      const onRampSurface = groundSample.onRamp
+      const tireBottomY = curT.y - groundOffsetY
+      const supportY = groundSample.hasHit ? groundSample.physicsSupportY : -999
+      const heightAboveGround = supportY > -900 ? tireBottomY - supportY : 0
+
+      curbRollRef.current +=
+        (groundSample.curbRollRad - curbRollRef.current) * (1 - Math.exp(-16 * dt))
+      visualSinkRef.current +=
+        (groundSample.visualSinkOffset - visualSinkRef.current) * (1 - Math.exp(-16 * dt))
+
+      // Grounded vertical suspension & downforce tracking (NO speed jumping, NO ramp bounce)
+      let nextVy = rbVel.y
+      const downforceG = 8.5 + Math.abs(newFwdSpeed) * 0.28
+
+      if (supportY > -900) {
+        const slopeAngle = Math.max(
+          -0.46,
+          Math.min(0.46, Math.atan2(frontGroundY - rearGroundY, 3.0)),
+        )
+        const targetCenterY = supportY + groundOffsetY
+        const sinkDepth = targetCenterY - curT.y
+
+        if (sinkDepth > 0.025) {
+          // Immediately pop car out if wheels/hull ever dipped below road/curb/ramp plane
+          rb.setTranslation({ x: curT.x, y: targetCenterY + 0.006, z: curT.z }, true)
+          isAirborneRef.current = false
+          airTimeRef.current = 0
+          nextVy = Math.max(0, rbVel.y)
+          rampPitchRef.current += (0 - rampPitchRef.current) * (1 - Math.exp(-16 * dt))
+        } else if (heightAboveGround > 0.26) {
+          // Dropping cleanly down off an elevated ramp ledge under gravity + downforce (zero upward jump)
+          isAirborneRef.current = true
+          airTimeRef.current += dt
+          nextVy = Math.min(0, rbVel.y - downforceG * dt)
+          const dropPitch = Math.max(-0.18, Math.min(0.24, -nextVy * 0.025))
+          rampPitchRef.current += (dropPitch - rampPitchRef.current) * (1 - Math.exp(-7 * dt))
+        } else {
+          if (isAirborneRef.current) {
+            isAirborneRef.current = false
+            const landedAirTime = airTimeRef.current
+            if (landedAirTime >= 0.18) {
+              // Firm suspension compression on touchdown with zero rebound bounce
+              bodyPitchRef.current += 0.07
+              impactShakeRef.current = Math.max(impactShakeRef.current, 0.1)
+              racingAudio.playLanding(landedAirTime)
+              sparkQueueRef.current.push({
+                x: curT.x,
+                y: tireBottomY,
+                z: curT.z,
+                kind: 'land',
+              })
+
+              if (!isLocked && countdownNum === 0) {
+                const stuntBasePts = Math.round(160 + landedAirTime * 280)
+                const stuntBaseNitro = Math.min(34, Math.max(14, Math.round(12 + landedAirTime * 18)))
+                const award = registerComboEvent(
+                  comboStateRef.current,
+                  'stunt-ramp',
+                  stuntBasePts,
+                  stuntBaseNitro,
+                  `AIR ${landedAirTime.toFixed(1)}s`,
+                )
+                grantNitroCharge(nitroStateRef.current, award.nitroGainPct, dynamics.nitroConfig)
+                tracker.score += award.pointsAdded
+                tracker.bannerText = award.banner
+                tracker.bannerTimer = 1.25
+                tracker.bannerSeq += 1
+              }
+            }
+            airTimeRef.current = 0
+          }
+
+          if (onRampSurface && frontGroundY >= rearGroundY - 0.12 && newFwdSpeed > 1.5) {
+            // Smoothly follow actual ramp incline without overshooting or launching upward
+            const climbVy = newFwdSpeed * Math.tan(Math.max(0, slopeAngle))
+            const settleCorrection = (targetCenterY - curT.y) * 14
+            nextVy = Math.min(climbVy + Math.max(-3, settleCorrection), climbVy + 0.6)
+            rampPitchRef.current += (-slopeAngle - rampPitchRef.current) * (1 - Math.exp(-16 * dt))
+          } else {
+            // Flat asphalt & subtle intersection seams: hold cleanly and ride up minor steps without snagging
+            rampPitchRef.current += (0 - rampPitchRef.current) * (1 - Math.exp(-16 * dt))
+            nextVy =
+              sinkDepth > 0.002
+                ? Math.min(4.5, sinkDepth * 18)
+                : heightAboveGround > 0.08
+                  ? Math.max(-8, (targetCenterY - curT.y) * 14)
+                  : Math.min(0, rbVel.y)
+          }
+        }
+      } else {
+        nextVy = Math.min(0, rbVel.y - downforceG * dt)
+      }
+
+      const isAirborne = isAirborneRef.current
+
+      // Process any bent road signs & street poles since last frame
+      const poleQueue = pendingPoleSmashRef.current
+      while (poleQueue.length > 0) {
+        const hitPole = poleQueue.shift()!
+        const basePts = hitPole.kind === 'lamp' || hitPole.kind === 'signal' ? 75 : 50
+        const poleLabel =
+          hitPole.kind === 'lamp'
+            ? 'STREET LIGHT'
+            : hitPole.kind === 'signal'
+              ? 'SIGNAL POLE'
+              : hitPole.kind === 'chevron'
+                ? 'CHEVRON SIGN'
+                : hitPole.kind === 'curve-sign'
+                  ? 'CURVE SIGN'
+                  : hitPole.kind === 'no-parking'
+                    ? 'NO PARKING SIGN'
+                    : 'SIGN SMASH'
+        const award = registerComboEvent(
+          comboStateRef.current,
+          'pole',
+          basePts,
+          7,
+          poleLabel,
+          false,
+        )
+        grantNitroCharge(nitroStateRef.current, award.nitroGainPct, dynamics.nitroConfig)
+        tracker.score += award.pointsAdded
+        tracker.bannerText = award.banner
+        tracker.bannerTimer = 1.0
+        tracker.bannerSeq += 1
+        impactShakeRef.current = Math.max(impactShakeRef.current, 0.12)
+        const prevGlassStage = damageRig.glassStage
+        triggerWorldImpactDamage(
+          damageRig,
+          poseRef.current,
+          headingRef.current,
+          { x: hitPole.pos[0], y: hitPole.pos[1], z: hitPole.pos[2] },
+          hitPole.speed * 0.72,
+        )
+        racingAudio.playPoleSmash(hitPole.kind, hitPole.speed)
+        if (damageRig.glassStage > prevGlassStage) {
+          racingAudio.playGlassCrack(damageRig.glassStage === 2)
+        }
+        // Subtle metallic crunch thud (~6% speed scrub) without stalling the car
+        vx *= 0.94
+        vz *= 0.94
+      }
+
+      // Keep physics collider strictly level (yaw only) & sync visual car group on the exact same frame
+      scratchEuler.set(0, headingRef.current, 0)
+      scratchQuat.setFromEuler(scratchEuler)
+      rb.setRotation(
+        { x: scratchQuat.x, y: scratchQuat.y, z: scratchQuat.z, w: scratchQuat.w },
+        true,
+      )
+      const isStandstill =
+        !airborneNow &&
+        newFwdSpeed === 0 &&
+        newLeftSpeed === 0 &&
+        (isLocked || Math.abs(throttle) < 0.05) &&
+        !nitroStep.active
+      if (isStandstill && supportY > -900 && Math.abs(heightAboveGround) < 0.06) {
+        // Hold zero velocity & gravity at standstill so zero-friction ground/curbs never induce slope creep
+        rb.setGravityScale(0, true)
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true)
+        rb.setAngvel({ x: 0, y: 0, z: 0 }, true)
+      } else {
+        rb.setGravityScale(1, true)
+        rb.setLinvel({ x: vx, y: nextVy, z: vz }, true)
+      }
+
+      // Apply Nitro boost physically in the car's actual forward direction via Rapier addForce()
+      // (resetForces every step guarantees forces never accumulate infinitely across frames)
+      rb.resetForces(true)
+      if (nitroStep.active && !airborneNow && !isLocked && nitroStep.accelBonusMs2 > 0) {
+        const speedHeadroom = Math.max(0, Math.min(1, (activeMaxForward - newFwdSpeed) / 4.0))
+        if (speedHeadroom > 0.01) {
+          const forceMag = rb.mass() * nitroStep.accelBonusMs2 * speedHeadroom
+          rb.addForce({ x: newFwdX * forceMag, y: 0, z: newFwdZ * forceMag }, true)
+        }
+      }
+
+      const t = rb.translation()
+      scratchPos.set(t.x, t.y - groundOffsetY, t.z)
+      poseRef.current = { x: t.x, y: t.y, z: t.z, yaw: headingRef.current }
+      playerWorldPosRef.current.x = t.x
+      playerWorldPosRef.current.y = t.y
+      playerWorldPosRef.current.z = t.z
+
+      if (playerVisualRef.current) {
+        playerVisualRef.current.position.set(t.x, t.y, t.z)
+        playerVisualRef.current.quaternion.copy(scratchQuat)
+      }
+
+      // Track distance, laps, race position, and near-miss/overtake scoring
+      const frameSpeed = Math.hypot(vx, vz)
+      if (countdownNum === 0) {
+        tracker.distanceMeters += frameSpeed * dt
+      }
+
+      if (!curveSamplesRef.current) {
+        curveSamplesRef.current = trackCurve.getSpacedPoints(120)
+      }
+      const samples = curveSamplesRef.current
+      let bestIdx = 0
+      let bestDistSq = Infinity
+      for (let i = 0; i < samples.length - 1; i++) {
+        const dx = samples[i].x - scratchPos.x
+        const dz = samples[i].z - scratchPos.z
+        const dSq = dx * dx + dz * dz
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq
+          bestIdx = i
+        }
+      }
+      const curCurveT = bestIdx / (samples.length - 1)
+      let dCurveT = curCurveT - tracker.lastCurveT
+      if (dCurveT > 0.5) dCurveT -= 1
+      if (dCurveT < -0.5) dCurveT += 1
+      tracker.cumulativeProgress += dCurveT
+      tracker.lastCurveT = curCurveT
+
+      const raceElapsedNow = Math.max(
+        0,
+        tracker.elapsed - (selectedMode === 'race' ? RACE_COUNTDOWN_TOTAL_SEC : 0),
+      )
+
+      if (selectedMode === 'race') {
+        const computedLap = Math.min(
+          RACE_TOTAL_LAPS,
+          Math.max(1, Math.floor(Math.max(0, tracker.cumulativeProgress)) + 1),
+        )
+        if (computedLap > tracker.lap && !tracker.raceFinished) {
+          tracker.lap = computedLap
+          tracker.bannerText =
+            tracker.lap === RACE_TOTAL_LAPS ? 'FINAL LAP!' : `LAP ${tracker.lap}!`
+          tracker.bannerTimer = 1.5
+          tracker.bannerSeq += 1
+          racingAudio.playLapChime(false)
+        }
+        if (!tracker.raceFinished && tracker.cumulativeProgress >= RACE_TOTAL_LAPS) {
+          tracker.raceFinished = true
+          tracker.finishTimeSec = raceElapsedNow
+          tracker.score += 500
+          racingAudio.playLapChime(true)
+        }
+      } else if (tracker.lastCurveT < 0.18 && dCurveT < -0.5) {
+        tracker.lap += 1
+      }
+
+      let racePosition = 1
+      const trafficList = trafficStatesRef.current
+      const playerTotalProgress = tracker.cumulativeProgress
+      playerRaceProgressRef.current = playerTotalProgress
+
+      const standingsList: RacerStanding[] = []
+      if (selectedMode === 'race') {
+        standingsList.push({
+          id: 'player',
+          name: vehicle.name,
+          colorHex: '#ef4444',
+          isPlayer: true,
+          position: 1,
+          lap: tracker.lap,
+          totalProgress: playerTotalProgress,
+          finished: tracker.raceFinished,
+          finishTimeSec: tracker.finishTimeSec,
+        })
+      }
+
+      for (let i = 0; i < trafficList.length; i++) {
+        const tr = trafficList[i]
+        if (!tr) continue
+        if (tr.cooldown > 0) tr.cooldown = Math.max(0, tr.cooldown - dt)
+
+        const relX = tr.x - scratchPos.x
+        const relZ = tr.z - scratchPos.z
+        const dist = Math.hypot(relX, relZ)
+        const fwdDot = relX * newFwdX + relZ * newFwdZ
+        const latSigned = relX * newLeftX + relZ * newLeftZ
+        let passEntry = passHornRef.current.get(tr.id)
+        if (!passEntry) {
+          passEntry = { prevFwdDot: fwdDot, cooldownUntil: 1.8 }
+          passHornRef.current.set(tr.id, passEntry)
+        } else {
+          const crossedPlane =
+            passEntry.prevFwdDot * fwdDot <= 0 && Math.abs(passEntry.prevFwdDot - fwdDot) > 0.15
+          if (
+            countdownNum === 0 &&
+            tracker.elapsed >= 1.8 &&
+            tracker.elapsed >= passEntry.cooldownUntil &&
+            dist < 5.8 &&
+            Math.abs(latSigned) < 4.8 &&
+            (crossedPlane || (tr.oncoming && dist < 5.0))
+          ) {
+            passEntry.cooldownUntil = tracker.elapsed + 3.0
+            racingAudio.playCarHorn({
+              reason: 'pass',
+              pan: Math.max(-0.85, Math.min(0.85, -latSigned / 5)),
+              slotSeed: i,
+            })
+            racingAudio.playPassWhoosh()
+          }
+          passEntry.prevFwdDot = fwdDot
+        }
+
+        if (selectedMode === 'race') {
+          standingsList.push({
+            id: tr.id,
+            name: tr.name,
+            colorHex: tr.colorHex,
+            isPlayer: false,
+            position: 1,
+            lap: tr.lap,
+            totalProgress: tr.totalProgress,
+            finished: tr.finished,
+            finishTimeSec: tr.finishTimeSec,
+          })
+        }
+
+        if (countdownNum === 0 && !tracker.raceFinished && frameSpeed >= 10 && tr.cooldown === 0) {
+          if (dist < 4.4) {
+            tr.cooldown = 2.4
+            tracker.nearMisses += 1
+            racingAudio.playPassWhoosh()
+            const basePts = frameSpeed >= 25 ? 150 : 100
+            const baseNitro = selectedMode === 'wrong-side' ? 16 : 12
+            const label = selectedMode === 'wrong-side' ? 'NEAR MISS' : 'OVERTAKE'
+            const award = registerComboEvent(
+              comboStateRef.current,
+              selectedMode === 'wrong-side' ? 'near-miss' : 'overtake',
+              basePts,
+              baseNitro,
+              label,
+            )
+            grantNitroCharge(nitroStateRef.current, award.nitroGainPct, dynamics.nitroConfig)
+            tracker.score += award.pointsAdded
+            tracker.bannerText = award.banner
+            tracker.bannerTimer = 1.05
+            tracker.bannerSeq += 1
+          }
+        }
+      }
+
+      if (selectedMode === 'race' && standingsList.length > 0) {
+        standingsList.sort((a, b) => {
+          if (a.finished && b.finished) {
+            return (a.finishTimeSec ?? 9999) - (b.finishTimeSec ?? 9999)
+          }
+          if (a.finished) return -1
+          if (b.finished) return 1
+          return b.totalProgress - a.totalProgress
+        })
+        standingsList.forEach((entry, idx) => {
+          entry.position = idx + 1
+          if (entry.isPlayer) {
+            racePosition = entry.position
+          }
+        })
+        if (tracker.raceFinished && tracker.bannerText === null) {
+          tracker.bannerText =
+            racePosition === 1
+              ? '1ST PLACE VICTORY!'
+              : racePosition <= 3
+                ? `${racePosition}${racePosition === 2 ? 'ND' : 'RD'} PLACE PODIUM!`
+                : `FINISHED P${racePosition}!`
+          tracker.bannerTimer = 2.5
+          tracker.bannerSeq += 1
+        }
+      }
+
+      // Slip angle, visual counter-steer, drift combo cashout & N2O rewards
+      const slipAngle =
+        Math.abs(newFwdSpeed) > 2.5 ? Math.atan2(newLeftSpeed, Math.abs(newFwdSpeed)) : 0
+      const driftDeg = Math.round(Math.abs((slipAngle * 180) / Math.PI))
+      driftIntensity = isAirborne
+        ? 0
+        : Math.min(1, Math.max(0, (Math.abs(newLeftSpeed) - 2.3) / 8.5))
+
+      const counterSteer = Math.max(
+        -0.52,
+        Math.min(0.52, steerAngleRef.current * 0.72 + slipAngle * 0.7),
+      )
+      wheelVisualSteerRef.current +=
+        (counterSteer - wheelVisualSteerRef.current) * (1 - Math.exp(-12 * dt))
+
+      const nextKmh = Math.round(Math.hypot(vx, vz) * 3.6)
+      const reportedDrift = driftDeg >= 6 && nextKmh >= 18 ? driftDeg : 0
+
+      const driftStep = stepComboAndDrift(comboStateRef.current, {
+        active: started && !isLocked && countdownNum === 0,
+        driftDeg: reportedDrift,
+        speedKmh: nextKmh,
+        isAirborne,
+        dt,
+      })
+      if (driftStep.milestoneNitroPct > 0) {
+        grantNitroCharge(nitroStateRef.current, driftStep.milestoneNitroPct, dynamics.nitroConfig)
+      }
+      if (driftStep.cashedOut) {
+        grantNitroCharge(nitroStateRef.current, driftStep.cashedOut.nitroGainPct, dynamics.nitroConfig)
+        tracker.score += driftStep.cashedOut.pointsAdded
+        tracker.bannerText = driftStep.cashedOut.banner
+        tracker.bannerTimer = 1.05
+        tracker.bannerSeq += 1
+      }
+
+      if (tracker.elapsed - tracker.lastEmitTime >= 0.1 || tracker.raceFinished) {
+        if (tracker.elapsed - tracker.lastEmitTime >= 0.1) {
+          tracker.lastEmitTime = tracker.elapsed
+        }
+        onModeHudChange({
+          countdown: countdownNum,
+          lap: tracker.lap,
+          totalLaps: RACE_TOTAL_LAPS,
+          position: racePosition,
+          totalRacers: selectedMode === 'race' ? Math.max(5, standingsList.length) : 1,
+          score: tracker.score,
+          nearMisses: tracker.nearMisses,
+          distanceKm: tracker.distanceMeters / 1000,
+          elapsedSec: tracker.finishTimeSec ?? raceElapsedNow,
+          bannerText: tracker.bannerText,
+          bannerSeq: tracker.bannerSeq,
+          raceFinished: tracker.raceFinished,
+          bestCombo: comboStateRef.current.bestCombo,
+          standings: standingsList,
+        })
+      }
+
+      // Body roll (leaning outside corner) + throttle squat / brake dive pitch
+      const lateralG = yawRate * Math.min(25, Math.abs(newFwdSpeed)) * 0.0026
+      targetRoll = Math.max(-0.095, Math.min(0.095, lateralG))
+      targetPitch = nitroStep.active
+        ? -0.052
+        : accelInput > 0
+          ? -0.032
+          : accelInput < 0
+            ? 0.044
+            : 0
+
+      nitroTailRef.current.active = nitroStep.active
+      nitroTailRef.current.strength = nitroStep.strength
+      if (nitroEmitRef.current) {
+        nitroEmitRef.current.active = nitroStep.active
+        nitroEmitRef.current.strength = nitroStep.strength
+        nitroEmitRef.current.carPos.set(t.x, t.y, t.z)
+        nitroEmitRef.current.carYaw = headingRef.current
+        nitroEmitRef.current.velX = vx
+        nitroEmitRef.current.velY = nextVy
+        nitroEmitRef.current.velZ = vz
+        nitroEmitRef.current.exhaustOffsets = vehicle.exhaustOffsets
+      }
+
+      if (
+        nextKmh !== lastReportedRef.current.speed ||
+        reportedDrift !== lastReportedRef.current.drift
+      ) {
+        lastReportedRef.current = { speed: nextKmh, drift: reportedDrift }
+        onTelemetryChange(nextKmh, reportedDrift)
+      }
+
+      const rawInputForGauge = readMergedDriveInput(keys)
+      const isBrakingNow =
+        countdownNum > 0 ||
+        tracker.raceFinished ||
+        rawInputForGauge.handbrake ||
+        (rawInputForGauge.throttle < -0.05 && newFwdSpeed > 0.6)
+      const isReversingNow =
+        !isLocked && rawInputForGauge.throttle < -0.05 && newFwdSpeed <= 0.6
+      brakingActiveRef.current = isBrakingNow
+      reversingActiveRef.current = isReversingNow
+      updateVehicleLightsMaterials(lightsRig, {
+        braking: isBrakingNow,
+        reversing: isReversingNow,
+      })
+
+      const gearState = computeGearAndRpm(
+        newFwdSpeed,
+        nextKmh,
+        rawInputForGauge.throttle,
+        countdownNum > 0,
+        tracker.elapsed,
+        rpmRef.current,
+        dt,
+        gearRef.current,
+        dynamics.topSpeedKmh,
+      )
+      rpmRef.current = gearState.rpm
+      gearRef.current = gearState.gear
+      liveHudTelemetry.player.x = poseRef.current.x
+      liveHudTelemetry.player.z = poseRef.current.z
+      liveHudTelemetry.player.yaw = headingRef.current
+      liveHudTelemetry.player.speedKmh = nextKmh
+      liveHudTelemetry.player.gear = gearState.gear
+      liveHudTelemetry.player.rpm = gearState.rpm
+      liveHudTelemetry.player.driftDeg = reportedDrift
+      liveHudTelemetry.nitro.percent = Math.round(nitroStateRef.current.amount)
+      liveHudTelemetry.nitro.active = nitroStep.active
+      liveHudTelemetry.nitro.fromPad = nitroStep.padActive
+      liveHudTelemetry.nitro.cooldown = nitroStep.cooldownActive
+      liveHudTelemetry.nitro.emptyFlash = nitroStep.emptyFlash
+      liveHudTelemetry.nitro.strength = nitroStep.strength
+      liveHudTelemetry.nitro.gainFlash = comboStateRef.current.gainFlash
+      liveHudTelemetry.combo.multiplier = comboStateRef.current.multiplier
+      liveHudTelemetry.combo.timerRatio =
+        comboStateRef.current.timerSec / DEFAULT_COMBO_CONFIG.comboWindowSec
+      liveHudTelemetry.combo.activeDriftPts = comboStateRef.current.driftActive
+        ? comboStateRef.current.driftPendingPts
+        : 0
+      liveHudTelemetry.combo.actionLabel = comboStateRef.current.actionLabel
+
+      racingAudio.updateFrame({
+        active: started && !tracker.raceFinished,
+        vehicleId,
+        rpm: gearState.rpm,
+        gear: gearState.gear,
+        throttle: rawInputForGauge.throttle,
+        speedKmh: nextKmh,
+        driftIntensity,
+        isAirborne,
+        cameraMode,
+        nitroActive: nitroStep.active,
+        nitroStrength: nitroStep.strength,
+      })
+
+      const blips: typeof liveHudTelemetry.cars = []
+      for (let i = 0; i < trafficList.length; i++) {
+        const tr = trafficList[i]
+        if (!tr) continue
+        blips.push({
+          x: tr.x,
+          z: tr.z,
+          colorHex: tr.colorHex,
+          oncoming: tr.oncoming ?? false,
+        })
+      }
+      liveHudTelemetry.cars = blips
+
+      // Dynamic chase tangent: only blend velocity vector when moving forward (prevents 180 flip in reverse)
+      const totalSpeed = Math.hypot(vx, vz)
+      if (newFwdSpeed > 2.0 && totalSpeed > 2.0) {
+        const velDirX = vx / totalSpeed
+        const velDirZ = vz / totalSpeed
+        scratchTangent
+          .set(velDirX * 0.55 + newFwdX * 0.45, 0, velDirZ * 0.55 + newFwdZ * 0.45)
+          .normalize()
+        moveYaw = Math.atan2(vx, vz)
+      } else {
+        scratchTangent.set(newFwdX, 0, newFwdZ)
+        moveYaw = headingRef.current
+      }
+
+      const persp = state.camera as {
+        fov?: number
+        near?: number
+        updateProjectionMatrix?: () => void
+      }
+      const desiredNear = selectedMode === 'race' && countdownNum > 0 ? 0.2 : cameraMode === 'cockpit' ? 0.08 : 0.2
+      if (persp.near !== undefined && Math.abs(persp.near - desiredNear) > 0.01) {
+        persp.near = desiredNear
+        persp.updateProjectionMatrix?.()
+      }
+
+      if (selectedMode === 'race' && countdownNum > 0) {
+        // Panoramic grid flyby showcasing all 5 lined-up racers during 1 - 2 - 3 countdown
+        const p = Math.min(1, tracker.elapsed / RACE_COUNTDOWN_TOTAL_SEC)
+        const gridMidPt = trackCurve.getPointAt(0.986)
+        const gridTan = trackCurve.getTangentAt(0.986).normalize()
+        const gridSide = scratchRight.crossVectors(WORLD_UP, gridTan).normalize()
+
+        const desiredCamX = scratchPos.x - newFwdX * 7.1
+        const desiredCamY = scratchPos.y + 2.65
+        const desiredCamZ = scratchPos.z - newFwdZ * 7.1
+
+        if (p < 0.62) {
+          // Stage 1 (count 1 -> 2): elevated wide front-3/4 glide looking down the entire 5-car grid
+          const q = p / 0.62
+          const easeQ = q * q * (3 - 2 * q)
+          const aheadDist = 26 - easeQ * 14
+          const lateralDist = 6.2 - easeQ * 0.4
+          const camH = 4.2 - easeQ * 0.6
+
+          scratchCamPos
+            .copy(gridMidPt)
+            .addScaledVector(gridTan, aheadDist)
+            .addScaledVector(gridSide, lateralDist)
+            .addScaledVector(WORLD_UP, camH)
+
+          scratchLookTarget
+            .copy(gridMidPt)
+            .addScaledVector(gridTan, -4 * easeQ)
+            .addScaledVector(WORLD_UP, 0.9)
+        } else {
+          // Stage 2 (count 3 -> GO!): smooth sweep back behind player into racing chase view
+          const q = (p - 0.62) / 0.38
+          const easeQ = q * q * (3 - 2 * q)
+          const midCam = new Vector3()
+            .copy(gridMidPt)
+            .addScaledVector(gridTan, 12)
+            .addScaledVector(gridSide, 5.8)
+            .addScaledVector(WORLD_UP, 3.6)
+
+          const chaseEnd = new Vector3(desiredCamX, desiredCamY, desiredCamZ)
+          scratchCamPos.lerpVectors(midCam, chaseEnd, easeQ)
+          // Slight outward arc so camera sweeps gracefully around the side of the pack
+          scratchCamPos.addScaledVector(gridSide, Math.sin(easeQ * Math.PI) * 5.2)
+          scratchCamPos.y += Math.sin(easeQ * Math.PI) * 1.4
+
+          const gridLook = new Vector3()
+            .copy(gridMidPt)
+            .addScaledVector(gridTan, -4)
+            .addScaledVector(WORLD_UP, 0.9)
+          const chaseLook = new Vector3(
+            scratchPos.x + newFwdX * 4.2,
+            scratchPos.y + 1.15,
+            scratchPos.z + newFwdZ * 4.2,
+          )
+          scratchLookTarget.lerpVectors(gridLook, chaseLook, easeQ)
+        }
+
+        const persp = state.camera as { fov?: number; updateProjectionMatrix?: () => void }
+        if (persp.fov !== undefined && Math.abs(persp.fov - 50) > 0.2) {
+          persp.fov += (50 - persp.fov) * (1 - Math.exp(-6 * dt))
+          persp.updateProjectionMatrix?.()
+        }
+
+        state.camera.position.copy(scratchCamPos)
+        smoothLookRef.current.copy(scratchLookTarget)
+        state.camera.lookAt(smoothLookRef.current)
+      } else if (cameraMode === 'cockpit') {
+        // Inside-Car Driver POV: wide FOV panoramic cockpit behind windshield & steering wheel
+        impactShakeRef.current = Math.max(0, impactShakeRef.current - dt * 0.55)
+        cockpitSuspEuler.set(
+          bodyPitchRef.current + rampPitchRef.current,
+          0,
+          bodyRollRef.current + curbRollRef.current,
+        )
+        cockpitSuspQuat.setFromEuler(cockpitSuspEuler).premultiply(scratchQuat)
+
+        scratchCamPos.copy(cockpitAnchor).applyQuaternion(cockpitSuspQuat).add(t)
+        scratchCamPos.y += visualSinkRef.current
+        if (nitroStep.active) {
+          scratchCamPos.y += Math.sin(state.clock.elapsedTime * 48) * 0.009 * nitroStep.strength
+        }
+
+        // Look slightly level through the wide windshield with smooth apex gaze
+        const apexLookX = steerAngleRef.current * 2.8
+        scratchLookTarget
+          .set(cockpitAnchor.x + apexLookX, cockpitAnchor.y - 0.05, cockpitAnchor.z + 24)
+          .applyQuaternion(cockpitSuspQuat)
+          .add(t)
+        scratchLookTarget.y += visualSinkRef.current
+
+        const targetFov =
+          78 + Math.min(9, (totalSpeed / 58) * 9) + (nitroStep.active ? 5.5 * nitroStep.strength : 0)
+        if (persp.fov !== undefined && Math.abs(persp.fov - targetFov) > 0.15) {
+          persp.fov += (targetFov - persp.fov) * (1 - Math.exp(-6 * dt))
+          persp.updateProjectionMatrix?.()
+        }
+
+        state.camera.position.copy(scratchCamPos)
+        smoothLookRef.current.copy(scratchLookTarget)
+        state.camera.lookAt(scratchLookTarget)
+      } else {
+        // Real gaming exterior cameras: Action Chase (1) or Pro Wide Track (2)
+        // Smooth polar-arc camera yaw around the car prevents chord-cutting & turn stutter
+        const isWide = cameraMode === 'wide'
+        smoothChasePivotRef.current.copy(scratchPos)
+
+        let desiredCamYaw = headingRef.current
+        if (newFwdSpeed > 1.8 && totalSpeed > 1.8) {
+          let driftOffset = moveYaw - headingRef.current
+          while (driftOffset > Math.PI) driftOffset -= Math.PI * 2
+          while (driftOffset < -Math.PI) driftOffset += Math.PI * 2
+          desiredCamYaw = headingRef.current + driftOffset * 0.36
+        }
+        let camYawDiff = desiredCamYaw - camYawRef.current
+        while (camYawDiff > Math.PI) camYawDiff -= Math.PI * 2
+        while (camYawDiff < -Math.PI) camYawDiff += Math.PI * 2
+        const yawFollowRate = isWide ? 7.2 : 8.4
+        camYawRef.current += camYawDiff * (1 - Math.exp(-yawFollowRate * dt))
+
+        scratchTangent.set(Math.sin(camYawRef.current), 0, Math.cos(camYawRef.current))
+
+        // Impact shake + subtle high-boost tremble during active nitro surge
+        impactShakeRef.current = Math.max(0, impactShakeRef.current - dt * 0.5)
+        const boostShakeAmp = nitroStep.active ? 0.028 * nitroStep.strength : 0
+        const shakeAmp = impactShakeRef.current * 0.45 + boostShakeAmp
+        const shakeX = shakeAmp > 0.002 ? Math.sin(state.clock.elapsedTime * 42) * shakeAmp : 0
+        const shakeY = shakeAmp > 0.002 ? Math.cos(state.clock.elapsedTime * 51) * shakeAmp * 0.65 : 0
+
+        const boostBackOffset = nitroStep.active ? 0.52 * nitroStep.strength : 0
+        const backDist = isWide
+          ? -9.2 - Math.min(1.8, totalSpeed * 0.03) - boostBackOffset
+          : -6.7 - Math.min(1.3, totalSpeed * 0.024) - boostBackOffset
+        const camHeight = isWide ? 3.55 : 2.45
+        const lookAhead = isWide ? 6.2 : 4.4
+        const lookHeight = isWide ? 1.25 : 1.15
+
+        scratchCamPos
+          .copy(smoothChasePivotRef.current)
+          .addScaledVector(scratchTangent, backDist)
+          .addScaledVector(WORLD_UP, camHeight)
+        scratchCamPos.x += shakeX
+        scratchCamPos.y += shakeY
+
+        scratchLookTarget
+          .copy(smoothChasePivotRef.current)
+          .addScaledVector(scratchTangent, lookAhead)
+          .addScaledVector(WORLD_UP, lookHeight)
+
+        const baseFov = isWide ? 56 : 50
+        const targetFov =
+          baseFov +
+          Math.min(18, (totalSpeed / 58) * 18) +
+          (nitroStep.active ? 6.5 * nitroStep.strength : 0)
+        if (persp.fov !== undefined && Math.abs(persp.fov - targetFov) > 0.15) {
+          persp.fov += (targetFov - persp.fov) * (1 - Math.exp(-5 * dt))
+          persp.updateProjectionMatrix?.()
+        }
+
+        state.camera.position.copy(scratchCamPos)
+        smoothLookRef.current.copy(scratchLookTarget)
+        state.camera.lookAt(smoothLookRef.current)
+      }
+    }
+
+    // Smooth suspension body roll, throttle/brake weight transfer pitch & road slope on visual mesh only
+    bodyRollRef.current += (targetRoll - bodyRollRef.current) * (1 - Math.exp(-10 * dt))
+    bodyPitchRef.current += (targetPitch - bodyPitchRef.current) * (1 - Math.exp(-9 * dt))
+
+    if (suspensionGroupRef.current) {
+      suspensionGroupRef.current.position.y = visualSinkRef.current
+      suspensionGroupRef.current.rotation.order = 'YXZ'
+      suspensionGroupRef.current.rotation.y = 0
+      suspensionGroupRef.current.rotation.z = bodyRollRef.current + curbRollRef.current
+      suspensionGroupRef.current.rotation.x = bodyPitchRef.current + rampPitchRef.current
+    }
+
+    // Spin wheels & steer front tires + steering wheel
+    wheelSpinRef.current += (currentSpeedRef.current / vehicle.wheelRadius) * dt
+    const visualSteer = wheelVisualSteerRef.current
+    if (parts.fl) {
+      parts.fl.rotation.y = visualSteer
+      parts.fl.rotation.x = wheelSpinRef.current
+    }
+    if (parts.fr) {
+      parts.fr.rotation.y = visualSteer
+      parts.fr.rotation.x = wheelSpinRef.current
+    }
+    if (parts.rl) parts.rl.rotation.x = wheelSpinRef.current
+    if (parts.rr) parts.rr.rotation.x = wheelSpinRef.current
+    if (parts.steeringWheel) parts.steeringWheel.rotation.z = -visualSteer * 2.2
+
+    // Update rear-tire smoke & skid mark emitter
+    const carYawNow = poseRef.current.yaw
+    const fwdXNow = Math.sin(carYawNow)
+    const fwdZNow = Math.cos(carYawNow)
+    const leftXNow = Math.cos(carYawNow)
+    const leftZNow = -Math.sin(carYawNow)
+    const emit = driftEmitRef.current
+    if (emit) {
+      emit.active = driftIntensity > 0.15
+      emit.intensity = driftIntensity
+      emit.velX = velXZRef.current.x
+      emit.velZ = velXZRef.current.z
+      emit.moveYaw = moveYaw
+      emit.rearLeft.set(
+        scratchPos.x - fwdXNow * 1.34 + leftXNow * 0.8,
+        scratchPos.y,
+        scratchPos.z - fwdZNow * 1.34 + leftZNow * 0.8,
+      )
+      emit.rearRight.set(
+        scratchPos.x - fwdXNow * 1.34 - leftXNow * 0.8,
+        scratchPos.y,
+        scratchPos.z - fwdZNow * 1.34 - leftZNow * 0.8,
+      )
+    }
+
+    // Texel-snap directional shadow frustum to eliminate shadow edge shimmer while moving
+    const shadowTexel = 150 / 2048
+    const snapX = Math.round(scratchPos.x / shadowTexel) * shadowTexel
+    const snapZ = Math.round(scratchPos.z / shadowTexel) * shadowTexel
+    sunTarget.position.set(snapX, 0, snapZ)
+    sunTarget.updateMatrixWorld()
+    if (sunLightRef.current) {
+      sunLightRef.current.position.set(
+        snapX + DUSK_SUN_OFFSET[0],
+        DUSK_SUN_OFFSET[1],
+        snapZ + DUSK_SUN_OFFSET[2],
+      )
+    }
+  })
+
+  if (!started) {
+    return (
+      <>
+        <group
+          ref={autoCarRef as React.RefObject<never>}
+          position={[poseRef.current.x, poseRef.current.y, poseRef.current.z]}
+          rotation={[0, poseRef.current.yaw, 0]}
+        >
+          <group ref={suspensionGroupRef as React.RefObject<never>}>
+            <primitive object={displayScene} />
+            <VehicleLights
+              anchors={lightsRig.anchors}
+              brakingRef={brakingActiveRef}
+              reversingRef={reversingActiveRef}
+            />
+            <NitroTailFlames activeRef={nitroTailRef} exhaustOffsets={vehicle.exhaustOffsets} />
+            <SeatedDriver
+              steerAngleRef={steerAngleRef}
+              seatPosition={vehicle.driverSeat.position}
+              seatScale={vehicle.driverSeat.scale}
+            />
+          </group>
+        </group>
+
+        <RigidBody
+          key={`auto-col-${vehicle.id}`}
+          ref={autoColliderRef}
+          type="kinematicPosition"
+          colliders={false}
+          friction={0}
+          frictionCombineRule={CoefficientCombineRule.Min}
+          position={[poseRef.current.x, poseRef.current.y, poseRef.current.z]}
+          rotation={[0, poseRef.current.yaw, 0]}
+        >
+          <ConvexHullCollider args={[hulls.lower]} />
+          <ConvexHullCollider args={[hulls.mid]} />
+          <ConvexHullCollider args={[hulls.upper]} />
+        </RigidBody>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <group
+        ref={playerVisualRef as React.RefObject<never>}
+        position={[poseRef.current.x, poseRef.current.y, poseRef.current.z]}
+        rotation={[0, poseRef.current.yaw, 0]}
+      >
+        <group ref={suspensionGroupRef as React.RefObject<never>}>
+          <primitive object={displayScene} />
+          <VehicleLights
+            anchors={lightsRig.anchors}
+            brakingRef={brakingActiveRef}
+            reversingRef={reversingActiveRef}
+          />
+          <NitroTailFlames activeRef={nitroTailRef} exhaustOffsets={vehicle.exhaustOffsets} />
+          <group visible={cameraMode !== 'cockpit'}>
+            <SeatedDriver
+              steerAngleRef={steerAngleRef}
+              seatPosition={vehicle.driverSeat.position}
+              seatScale={vehicle.driverSeat.scale}
+            />
+          </group>
+        </group>
+      </group>
+
+      <RigidBody
+        key={vehicle.id}
+        name="player-vehicle"
+        ref={bodyRef}
+        type="dynamic"
+        ccd
+        colliders={false}
+        enabledRotations={[false, true, false]}
+        linearDamping={0}
+        friction={0}
+        frictionCombineRule={CoefficientCombineRule.Min}
+        restitution={0}
+        position={[poseRef.current.x, poseRef.current.y, poseRef.current.z]}
+        rotation={[0, poseRef.current.yaw, 0]}
+        onCollisionEnter={({ other }) => {
+          if (!started) return
+          const otherBody = other.rigidBody
+          const otherSurf = getColliderSurface(other.collider)
+          if (otherSurf === 'road' || otherSurf === 'sidewalk' || otherSurf === 'ramp') return
+
+          const otherName = other.rigidBodyObject?.name ?? ''
+          const isCarCrash = otherName.startsWith('traffic-car-')
+          const speedNow = Math.hypot(velXZRef.current.x, velXZRef.current.z)
+          const now = performance.now() / 1000
+
+          if (isCarCrash && otherBody) {
+            // Two-car accident: preserve driving momentum and laterally deflect smoothly out of contact
+            const pPos = bodyRef.current ? bodyRef.current.translation() : poseRef.current
+            const bPos = otherBody.translation()
+            const dx = pPos.x - bPos.x
+            const dz = pPos.z - bPos.z
+            const dist = Math.hypot(dx, dz) || 1
+            const nx = dx / dist
+            const nz = dz / dist
+
+            const fwdXNow = Math.sin(poseRef.current.yaw)
+            const fwdZNow = Math.cos(poseRef.current.yaw)
+            const leftXNow = Math.cos(poseRef.current.yaw)
+            const leftZNow = -Math.sin(poseRef.current.yaw)
+            const leftDot = nx * leftXNow + nz * leftZNow
+            const latDir = Math.abs(leftDot) > 0.2 ? Math.sign(leftDot) : 1
+            const pushX = leftXNow * latDir * 5.4 + nx * 1.4
+            const pushZ = leftZNow * latDir * 5.4 + nz * 1.4
+            const impactAlignment = Math.abs(nx * fwdXNow + nz * fwdZNow)
+            const speedRetention = Math.max(0.68, 0.96 - impactAlignment * 0.24)
+            const preservedFwd = currentSpeedRef.current * speedRetention
+
+            carImpactPreserveRef.current = {
+              fwdSpeed: preservedFwd,
+              pushVx: pushX,
+              pushVz: pushZ,
+              yawKick: latDir * -0.09,
+              until: now + 0.08,
+            }
+            if (bodyRef.current && speedNow > 3) {
+              bodyRef.current.setLinvel(
+                {
+                  x: fwdXNow * preservedFwd + pushX,
+                  y: bodyRef.current.linvel().y,
+                  z: fwdZNow * preservedFwd + pushZ,
+                },
+                true,
+              )
+            }
+            if (now - lastCrashSparkRef.current > 0.22) {
+              lastCrashSparkRef.current = now
+              impactShakeRef.current = Math.max(impactShakeRef.current, 0.14)
+              const midPt = {
+                x: (pPos.x + bPos.x) * 0.5,
+                y: pPos.y + 0.55,
+                z: (pPos.z + bPos.z) * 0.5,
+              }
+              const prevGlassStage = damageRig.glassStage
+              triggerWorldImpactDamage(
+                damageRig,
+                pPos,
+                poseRef.current.yaw,
+                midPt,
+                Math.max(speedNow, 12),
+              )
+              racingAudio.playCrash(Math.max(speedNow, 10), 'car')
+              racingAudio.playCarHorn({
+                reason: 'crash',
+                pan: Math.max(-0.85, Math.min(0.85, -leftDot * 0.65)),
+              })
+              if (damageRig.glassStage > prevGlassStage) {
+                racingAudio.playGlassCrack(damageRig.glassStage === 2)
+              }
+              if (speedNow > 11 && breakComboOnCrash(comboStateRef.current)) {
+                modeTrackerRef.current.bannerText = 'COMBO LOST!'
+                modeTrackerRef.current.bannerTimer = 0.85
+                modeTrackerRef.current.bannerSeq += 1
+              }
+              sparkQueueRef.current.push({
+                x: midPt.x,
+                y: midPt.y,
+                z: midPt.z,
+                kind: 'crash',
+              })
+            }
+            return
+          }
+
+          if (speedNow > 5.5 && now - lastCrashSparkRef.current > 0.26) {
+            lastCrashSparkRef.current = now
+            impactShakeRef.current = Math.max(impactShakeRef.current, 0.12)
+            const curPos = bodyRef.current ? bodyRef.current.translation() : poseRef.current
+            const carYaw = poseRef.current.yaw
+            const fX = Math.sin(carYaw)
+            const fZ = Math.cos(carYaw)
+            const lX = Math.cos(carYaw)
+            const lZ = -Math.sin(carYaw)
+
+            // Locate closest barrier/building hit point along car axes for accurate dents & scratches
+            const rayOrigin = { x: curPos.x, y: curPos.y + 0.55, z: curPos.z }
+            const probeDirs = [
+              { x: fX, y: 0, z: fZ },
+              { x: -fX, y: 0, z: -fZ },
+              { x: lX, y: 0, z: lZ },
+              { x: -lX, y: 0, z: -lZ },
+            ]
+            const barrierOnly = (col: {
+              parent: () => { bodyType: () => number; userData?: unknown } | null
+            }) =>
+              col.parent()?.bodyType() === rapier.RigidBodyType.Fixed &&
+              getColliderSurface(col) === 'barrier'
+
+            let bestToi = 99
+            let hitWorld = {
+              x: curPos.x + fX * 1.4,
+              y: curPos.y + 0.55,
+              z: curPos.z + fZ * 1.4,
+            }
+            for (const d of probeDirs) {
+              const h = world.castRay(
+                new rapier.Ray(rayOrigin, d),
+                3.2,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                bodyRef.current ?? undefined,
+                barrierOnly,
+              )
+              if (h && h.timeOfImpact < bestToi) {
+                bestToi = h.timeOfImpact
+                hitWorld = {
+                  x: rayOrigin.x + d.x * bestToi,
+                  y: rayOrigin.y,
+                  z: rayOrigin.z + d.z * bestToi,
+                }
+              }
+            }
+
+            const prevGlassStage = damageRig.glassStage
+            triggerWorldImpactDamage(damageRig, curPos, carYaw, hitWorld, speedNow)
+            racingAudio.playCrash(speedNow, 'barrier')
+            if (damageRig.glassStage > prevGlassStage) {
+              racingAudio.playGlassCrack(damageRig.glassStage === 2)
+            }
+            if (speedNow > 11 && breakComboOnCrash(comboStateRef.current)) {
+              modeTrackerRef.current.bannerText = 'COMBO LOST!'
+              modeTrackerRef.current.bannerTimer = 0.85
+              modeTrackerRef.current.bannerSeq += 1
+            }
+            sparkQueueRef.current.push({
+              x: hitWorld.x,
+              y: hitWorld.y,
+              z: hitWorld.z,
+              kind: 'crash',
+            })
+          }
+        }}
+      >
+        <ConvexHullCollider args={[hulls.lower]} />
+        <ConvexHullCollider args={[hulls.mid]} />
+        <ConvexHullCollider args={[hulls.upper]} />
+      </RigidBody>
+    </>
+  )
+}
+
+interface SceneReadySignalProps {
+  onReady: () => void
+}
+
+function SceneReadySignal({ onReady }: SceneReadySignalProps) {
+  const { gl, scene, camera } = useThree()
+  const firedRef = useRef(false)
+
+  useEffect(() => {
+    if (firedRef.current) return
+
+    let raf1 = 0
+    let raf2 = 0
+
+    gl.compile(scene, camera)
+
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (!firedRef.current) {
+          firedRef.current = true
+          onReady()
+        }
+      })
+    })
+
+    return () => {
+      window.cancelAnimationFrame(raf1)
+      window.cancelAnimationFrame(raf2)
+    }
+  }, [gl, scene, camera, onReady])
+
+  return null
+}
+
+export interface TrafficRuntimeState {
+  id: string
+  name: string
+  colorHex: string
+  x: number
+  z: number
+  latOffset: number
+  lap: number
+  totalProgress: number
+  finished: boolean
+  finishTimeSec: number | null
+  cooldown: number
+  oncoming?: boolean
+}
+
+interface TrafficCarSpec {
+  id: string
+  vehicleId: VehicleId
+  name: string
+  url: string
+  paintColor: string
+  accentColor: string
+  initialProgress: number
+  lateralOffset: number
+  speed: number
+  direction: 1 | -1
+  weaveAmp?: number
+  isRaceBot?: boolean
+  raceProfile?: RaceBotPaceProfile
+}
+
+interface TrafficCarProps extends TrafficCarSpec {
+  slotIndex: number
+  trackCurveRef: React.RefObject<CatmullRomCurve3 | null>
+  trafficStatesRef: React.RefObject<TrafficRuntimeState[]>
+  racePausedRef: React.RefObject<boolean>
+  playerProgressRef: React.RefObject<number>
+}
+
+function TrafficCar({
+  id,
+  vehicleId,
+  name,
+  url,
+  paintColor,
+  accentColor,
+  initialProgress,
+  lateralOffset,
+  speed,
+  direction,
+  weaveAmp = 0,
+  isRaceBot = false,
+  raceProfile,
+  slotIndex,
+  trackCurveRef,
+  trafficStatesRef,
+  racePausedRef,
+  playerProgressRef,
+}: TrafficCarProps) {
+  const { rapier, world } = useRapier()
+  const { scene } = useGLTF(url)
+  const vehicleConfig = useMemo(
+    () => VEHICLE_BY_ID[vehicleId] ?? VEHICLES[0],
+    [vehicleId],
+  )
+  const rbRef = useRef<RapierRigidBody>(null)
+  const visualGroupRef = useRef<Object3D>(null)
+  const tiltGroupRef = useRef<Object3D>(null)
+  const progressRef = useRef(initialProgress)
+  const cumulativeProgressRef = useRef(
+    direction === 1 ? wrappedProgressOffset(initialProgress, START_LINE_T) : 0,
+  )
+  const lapRef = useRef(1)
+  const finishedRef = useRef(false)
+  const finishTimeRef = useRef<number | null>(null)
+  const raceClockRef = useRef(0)
+  const wheelSpinRef = useRef(0)
+  const steerRef = useRef(0)
+  const currentSpeedRef = useRef(0)
+  const smoothYawRef = useRef<number | null>(null)
+  const rampPitchRef = useRef(0)
+  const rollRef = useRef(0)
+  const pitchRef = useRef(0)
+  const botYRef = useRef(0.1)
+  const botVyRef = useRef(0)
+  const bumpWobbleRef = useRef(0)
+  const hitLateralOffsetRef = useRef(0)
+  const hitLateralVelRef = useRef(0)
+  const hitYawOffsetRef = useRef(0)
+  const hitSpeedBoostRef = useRef(0)
+  const lastBotHitAtRef = useRef(-10)
+  const aiLaneOffsetRef = useRef(lateralOffset)
+  const aiNitroTimerRef = useRef(0)
+  const aiNitroCooldownRef = useRef(2.8 + slotIndex * 1.4)
+  const botNitroTailRef = useRef<{ active: boolean; strength: number }>({
+    active: false,
+    strength: 0,
+  })
+
+  const scratchPos = useMemo(() => new Vector3(), [])
+  const scratchTangent = useMemo(() => new Vector3(), [])
+  const scratchNextTangent = useMemo(() => new Vector3(), [])
+  const scratchLookTangent = useMemo(() => new Vector3(), [])
+  const scratchRight = useMemo(() => new Vector3(), [])
+  const scratchEuler = useMemo(() => new Euler(0, 0, 0, 'YXZ'), [])
+  const scratchQuat = useMemo(() => new Quaternion(), [])
+
+  const { botDamageRig, botLightsRig, clonedScene, groundOffsetY, wheels, hulls } = useMemo(() => {
+    const sourceHulls = getVehicleGeometryHulls(scene)
+    const rig = prepareDamageableCar(scene, {
+      primaryMat: vehicleConfig.paintMaterial,
+      primaryHex: paintColor,
+      accentMat: vehicleConfig.accentMaterial,
+      accentHex: accentColor,
+    })
+    const clone = rig.rootScene
+    const botLights = buildVehicleLightsRig(clone, rig.clonedMaterials)
+    updateVehicleLightsMaterials(botLights, {
+      braking: false,
+      reversing: false,
+    })
+    const box = new Box3().setFromObject(clone)
+    const offset = Number.isFinite(box.min.y) ? -box.min.y : 0
+
+    const found: {
+      fl?: Object3D
+      fr?: Object3D
+      rl?: Object3D
+      rr?: Object3D
+      steeringWheel?: Object3D
+    } = {}
+
+    clone.traverse((obj) => {
+      if (obj.name === 'Wheel_FL') {
+        obj.rotation.order = 'YXZ'
+        found.fl = obj
+      } else if (obj.name === 'Wheel_FR') {
+        obj.rotation.order = 'YXZ'
+        found.fr = obj
+      } else if (obj.name === 'Wheel_RL') {
+        found.rl = obj
+      } else if (obj.name === 'Wheel_RR') {
+        found.rr = obj
+      } else if (obj.name === 'Steering_Wheel') {
+        found.steeringWheel = obj
+      }
+    })
+
+    return {
+      botDamageRig: rig,
+      botLightsRig: botLights,
+      clonedScene: clone,
+      groundOffsetY: offset,
+      wheels: found,
+      hulls: sourceHulls,
+    }
+  }, [scene, vehicleConfig, paintColor, accentColor])
+
+  const botBrakeRef = useRef(false)
+  const botRevRef = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      disposeCarDamageRig(botDamageRig)
+    }
+  }, [botDamageRig])
+
+  const initPose = useMemo(() => {
+    const curve = trackCurveRef.current
+    if (!curve) {
+      return {
+        position: [-130, 0.1 + groundOffsetY, 150] as [number, number, number],
+        rotation: [0, Math.PI / 2, 0] as [number, number, number],
+      }
+    }
+    const p = curve.getPointAt(initialProgress)
+    const tang = curve.getTangentAt(initialProgress).normalize()
+    const right = new Vector3().crossVectors(WORLD_UP, tang).normalize()
+    p.addScaledVector(right, lateralOffset)
+    const yaw = Math.atan2(tang.x * direction, tang.z * direction)
+    return {
+      position: [p.x, p.y + groundOffsetY, p.z] as [number, number, number],
+      rotation: [0, yaw, 0] as [number, number, number],
+    }
+  }, [trackCurveRef, initialProgress, lateralOffset, direction, groundOffsetY])
+
+  useFrame((state, rawDelta) => {
+    const rb = rbRef.current
+    const curve = trackCurveRef.current
+    if (!rb || !curve) return
+
+    const dt = Math.min(0.05, rawDelta)
+    const paused = racePausedRef.current
+    if (!paused) {
+      raceClockRef.current += dt
+    }
+    const prevT = progressRef.current
+    const curveLen = Math.max(100, curve.getLength())
+
+    // Compute true path curvature (rad/m) ahead for physical centripetal cornering limits
+    const dsStep = 0.014
+    const dsLook = 0.032
+    curve.getTangentAt(prevT, scratchTangent).normalize()
+    curve.getTangentAt((prevT + direction * dsStep + 1) % 1, scratchNextTangent).normalize()
+    curve.getTangentAt((prevT + direction * dsLook + 1) % 1, scratchLookTangent).normalize()
+
+    const turnCross =
+      (scratchTangent.x * scratchNextTangent.z - scratchTangent.z * scratchNextTangent.x) *
+      direction
+    const nearDot = Math.max(
+      -1,
+      Math.min(1, scratchTangent.x * scratchNextTangent.x + scratchTangent.z * scratchNextTangent.z),
+    )
+    const lookCross =
+      (scratchTangent.x * scratchLookTangent.z - scratchTangent.z * scratchLookTangent.x) *
+      direction
+    const lookDot = Math.max(
+      -1,
+      Math.min(1, scratchTangent.x * scratchLookTangent.x + scratchTangent.z * scratchLookTangent.z),
+    )
+    const thetaNear = Math.abs(Math.atan2(turnCross, nearDot))
+    const thetaLook = Math.abs(Math.atan2(lookCross, lookDot))
+    const curvature = Math.max(
+      thetaNear / Math.max(4, dsStep * curveLen),
+      (thetaLook / Math.max(8, dsLook * curveLen)) * 0.88,
+    )
+    const latAccelLimit = raceProfile ? raceProfile.lateralGripMs2 : 21
+    const cornerSpeedLimit =
+      curvature > 0.0018 ? Math.sqrt(latAccelLimit / curvature) : 999
+
+    // Asymmetric race AI pacing, slipstream draft & straightaway nitro bursts
+    let paceOffset = 0
+    let aiNitroBonus = 0
+    let aiNitroActiveNow = false
+    if (isRaceBot && raceProfile && !finishedRef.current && !paused) {
+      const gap = cumulativeProgressRef.current - playerProgressRef.current
+
+      // Never hand out easy victories when AI holds the lead; apply firm chase pressure behind player
+      if (gap > 0.24) {
+        paceOffset = -Math.min(1.8, (gap - 0.24) * 10)
+      } else if (gap < -0.015) {
+        const behindGap = -gap - 0.015
+        paceOffset = Math.min(7.2, (1.4 + behindGap * 64) * raceProfile.chaseAggression)
+      }
+
+      if (gap < -0.003 && gap > -0.045) {
+        paceOffset += 2.2 // Slipstream draft pull
+      }
+
+      if (aiNitroTimerRef.current > 0) {
+        aiNitroTimerRef.current = Math.max(0, aiNitroTimerRef.current - dt)
+        aiNitroBonus = raceProfile.nitroBurstMs
+        aiNitroActiveNow = true
+      } else {
+        aiNitroCooldownRef.current = Math.max(0, aiNitroCooldownRef.current - dt)
+        if (
+          aiNitroCooldownRef.current <= 0 &&
+          curvature < 0.0065 &&
+          (gap < 0.045 || slotIndex === 0)
+        ) {
+          aiNitroTimerRef.current = 2.1
+          aiNitroCooldownRef.current = raceProfile.nitroCooldownSec
+          aiNitroBonus = raceProfile.nitroBurstMs
+          aiNitroActiveNow = true
+        }
+      }
+    }
+
+    botNitroTailRef.current.active = aiNitroActiveNow && !paused && !finishedRef.current
+    botNitroTailRef.current.strength = aiNitroActiveNow ? 1.05 : 0
+
+    // Realistic car-to-car accident recovery: spring lateral knockback back to lane without slowing down
+    hitLateralVelRef.current -= hitLateralOffsetRef.current * 14 * dt
+    hitLateralVelRef.current *= Math.exp(-5.2 * dt)
+    hitLateralOffsetRef.current = Math.max(
+      -3.8,
+      Math.min(3.8, hitLateralOffsetRef.current + hitLateralVelRef.current * dt),
+    )
+    hitYawOffsetRef.current *= Math.exp(-4.2 * dt)
+    hitSpeedBoostRef.current *= Math.exp(-1.9 * dt)
+
+    const baseStraight = raceProfile ? raceProfile.straightSpeedMs : speed
+    const desiredCruisingSpeed = finishedRef.current
+      ? 24
+      : Math.max(
+          15,
+          Math.min(
+            baseStraight + paceOffset + aiNitroBonus + hitSpeedBoostRef.current,
+            cornerSpeedLimit + hitSpeedBoostRef.current * 0.5,
+          ),
+        )
+
+    const targetBotSpeed = paused ? 0 : desiredCruisingSpeed
+    const prevBotSpeed = currentSpeedRef.current
+    if (paused) {
+      currentSpeedRef.current = 0
+    } else if (targetBotSpeed >= prevBotSpeed) {
+      const ratio = prevBotSpeed / Math.max(1, baseStraight)
+      const gearFactor =
+        ratio < 0.14
+          ? 0.68 + (ratio / 0.14) * 0.4
+          : ratio < 0.38
+            ? 1.08
+            : Math.max(0.52, 1.08 - (ratio - 0.38) * 0.84)
+      const baseBotAccel = 8.4 * (raceProfile ? raceProfile.accelResponse / 2.2 : 1.15)
+      const maxAccel = (aiNitroActiveNow ? baseBotAccel + 7.5 : baseBotAccel) * gearFactor
+      currentSpeedRef.current = Math.min(targetBotSpeed, prevBotSpeed + maxAccel * dt)
+    } else {
+      const brakeDecel = Math.min(28, 12 + (prevBotSpeed - targetBotSpeed) * 2.2)
+      currentSpeedRef.current = Math.max(targetBotSpeed, prevBotSpeed - brakeDecel * dt)
+    }
+    const accel = (currentSpeedRef.current - prevBotSpeed) / Math.max(dt, 0.001)
+
+    const nextT = (prevT + (direction * currentSpeedRef.current * dt) / curveLen + 1) % 1
+    progressRef.current = nextT
+
+    if (direction === 1) {
+      cumulativeProgressRef.current += wrappedProgressOffset(nextT, prevT)
+      lapRef.current = Math.min(
+        RACE_TOTAL_LAPS,
+        Math.max(1, Math.floor(Math.max(0, cumulativeProgressRef.current)) + 1),
+      )
+      if (isRaceBot && !finishedRef.current && cumulativeProgressRef.current >= RACE_TOTAL_LAPS) {
+        finishedRef.current = true
+        finishTimeRef.current = raceClockRef.current
+      }
+    }
+
+    curve.getPointAt(nextT, scratchPos)
+    curve.getTangentAt(nextT, scratchTangent).normalize()
+    scratchRight.crossVectors(WORLD_UP, scratchTangent).normalize()
+
+    const weave =
+      weaveAmp > 0 && !paused
+        ? Math.sin(state.clock.elapsedTime * 0.55 + slotIndex * 2.1) * weaveAmp
+        : 0
+    let targetLane = lateralOffset + weave
+
+    if (isRaceBot && !paused) {
+      const allBots = trafficStatesRef.current
+      for (let i = 0; i < allBots.length; i++) {
+        const other = allBots[i]
+        if (!other || other.id === id || other.oncoming) continue
+        const aheadProg = other.totalProgress - cumulativeProgressRef.current
+        if (aheadProg > 0.002 && aheadProg < 0.036 && Math.abs(other.latOffset - targetLane) < 2.3) {
+          targetLane = other.latOffset >= 0 ? -2.7 : 2.7
+          break
+        }
+      }
+      targetLane = Math.max(-3.6, Math.min(3.6, targetLane))
+      aiLaneOffsetRef.current += (targetLane - aiLaneOffsetRef.current) * (1 - Math.exp(-2.8 * dt))
+    } else {
+      aiLaneOffsetRef.current = targetLane
+    }
+
+    scratchPos.addScaledVector(
+      scratchRight,
+      aiLaneOffsetRef.current + hitLateralOffsetRef.current,
+    )
+
+    const targetYaw = Math.atan2(scratchTangent.x * direction, scratchTangent.z * direction)
+    if (smoothYawRef.current === null) {
+      smoothYawRef.current = targetYaw
+    } else {
+      let diff = targetYaw - smoothYawRef.current
+      while (diff > Math.PI) diff -= Math.PI * 2
+      while (diff < -Math.PI) diff += Math.PI * 2
+      smoothYawRef.current += diff * (1 - Math.exp(-9 * dt))
+    }
+    const botYaw = smoothYawRef.current + hitYawOffsetRef.current
+
+    // Track drivable road, sidewalk & ramp elevation so bots cleanly climb curbs/ramps
+    const fwdX = Math.sin(botYaw)
+    const fwdZ = Math.cos(botYaw)
+    const leftXBot = Math.cos(botYaw)
+    const leftZBot = -Math.sin(botYaw)
+    const botGround = sampleVehicleGroundSurface(
+      world,
+      rapier,
+      rb,
+      scratchPos.x,
+      scratchPos.z,
+      botYRef.current,
+      fwdX,
+      fwdZ,
+      leftXBot,
+      leftZBot,
+    )
+    const frontGY = botGround.frontY > -900 ? botGround.frontY : 0.1
+    const rearGY = botGround.rearY > -900 ? botGround.rearY : 0.1
+    const supportY = botGround.hasHit ? botGround.physicsSupportY : 0.1
+    const onBotRamp = botGround.onRamp
+
+    if (botYRef.current <= supportY + 0.04 && botVyRef.current <= 0.4) {
+      botYRef.current = supportY
+      botVyRef.current = 0
+      const slopeAngle = Math.max(-0.44, Math.min(0.44, Math.atan2(frontGY - rearGY, 2.9)))
+      rampPitchRef.current +=
+        ((onBotRamp ? -slopeAngle : 0) - rampPitchRef.current) * (1 - Math.exp(-12 * dt))
+    } else {
+      botVyRef.current -= 14.5 * dt
+      botYRef.current += botVyRef.current * dt
+      if (botYRef.current <= supportY) {
+        botYRef.current = supportY
+        botVyRef.current = 0
+      }
+    }
+
+    // Keep kinematic physics collider level (yaw only) & render visual group in exact camera lockstep
+    scratchEuler.set(0, botYaw, 0)
+    scratchQuat.setFromEuler(scratchEuler)
+
+    rb.setNextKinematicTranslation({
+      x: scratchPos.x,
+      y: botYRef.current + groundOffsetY,
+      z: scratchPos.z,
+    })
+    rb.setNextKinematicRotation({
+      x: scratchQuat.x,
+      y: scratchQuat.y,
+      z: scratchQuat.z,
+      w: scratchQuat.w,
+    })
+
+    if (visualGroupRef.current) {
+      visualGroupRef.current.position.set(scratchPos.x, botYRef.current + groundOffsetY, scratchPos.z)
+      visualGroupRef.current.quaternion.copy(scratchQuat)
+    }
+
+    // Realistic front-wheel steering (including counter-steer into fishtail), body roll, pitch & impact wobble
+    const desiredSteer = Math.max(
+      -0.46,
+      Math.min(0.46, -turnCross * 2.2 - hitYawOffsetRef.current * 0.9),
+    )
+    steerRef.current += (desiredSteer - steerRef.current) * (1 - Math.exp(-9 * dt))
+
+    bumpWobbleRef.current = Math.max(0, bumpWobbleRef.current - dt * 2.4)
+    const wobbleRoll =
+      Math.sin(state.clock.elapsedTime * 22) * bumpWobbleRef.current * 0.12
+    const targetRoll =
+      Math.max(-0.08, Math.min(0.08, -turnCross * 0.22)) + wobbleRoll
+    const targetPitch = Math.max(-0.035, Math.min(0.04, -accel * 0.0025))
+
+    const botBraking = paused || accel < -1.8
+    if (botBraking !== botBrakeRef.current) {
+      botBrakeRef.current = botBraking
+      updateVehicleLightsMaterials(botLightsRig, {
+        braking: botBraking,
+        reversing: false,
+      })
+    }
+
+    rollRef.current += (targetRoll - rollRef.current) * (1 - Math.exp(-9 * dt))
+    pitchRef.current += (targetPitch - pitchRef.current) * (1 - Math.exp(-9 * dt))
+    if (tiltGroupRef.current) {
+      tiltGroupRef.current.rotation.order = 'YXZ'
+      tiltGroupRef.current.rotation.z = rollRef.current
+      tiltGroupRef.current.rotation.x = pitchRef.current + rampPitchRef.current
+    }
+
+    wheelSpinRef.current += (currentSpeedRef.current / vehicleConfig.wheelRadius) * dt
+    if (wheels.fl) {
+      wheels.fl.rotation.y = steerRef.current
+      wheels.fl.rotation.x = wheelSpinRef.current
+    }
+    if (wheels.fr) {
+      wheels.fr.rotation.y = steerRef.current
+      wheels.fr.rotation.x = wheelSpinRef.current
+    }
+    if (wheels.rl) wheels.rl.rotation.x = wheelSpinRef.current
+    if (wheels.rr) wheels.rr.rotation.x = wheelSpinRef.current
+    if (wheels.steeringWheel) wheels.steeringWheel.rotation.z = -steerRef.current * 2.2
+
+    const existing = trafficStatesRef.current[slotIndex]
+    trafficStatesRef.current[slotIndex] = {
+      id,
+      name,
+      colorHex: paintColor,
+      x: scratchPos.x,
+      z: scratchPos.z,
+      latOffset: aiLaneOffsetRef.current,
+      lap: lapRef.current,
+      totalProgress: cumulativeProgressRef.current,
+      finished: finishedRef.current,
+      finishTimeSec: finishTimeRef.current,
+      cooldown: existing?.cooldown ?? 0,
+      oncoming: direction < 0,
+    }
+  })
+
+  return (
+    <>
+      <group
+        ref={visualGroupRef as React.RefObject<never>}
+        position={initPose.position}
+        rotation={initPose.rotation}
+      >
+        <group ref={tiltGroupRef as React.RefObject<never>}>
+          <primitive object={clonedScene} />
+          <VehicleLights
+            anchors={botLightsRig.anchors}
+            brakingRef={botBrakeRef}
+            reversingRef={botRevRef}
+          />
+          {isRaceBot && (
+            <NitroTailFlames activeRef={botNitroTailRef} exhaustOffsets={vehicleConfig.exhaustOffsets} />
+          )}
+          <SeatedDriver
+            steerAngleRef={steerRef}
+            seatPosition={vehicleConfig.driverSeat.position}
+            seatScale={vehicleConfig.driverSeat.scale}
+            cloneRig
+          />
+        </group>
+      </group>
+
+      <RigidBody
+        ref={rbRef}
+        name={`traffic-car-${id}`}
+        type="kinematicPosition"
+        colliders={false}
+        friction={0}
+        frictionCombineRule={CoefficientCombineRule.Min}
+        restitution={0.2}
+        position={initPose.position}
+        rotation={initPose.rotation}
+        onCollisionEnter={({ other }) => {
+          if (other.rigidBodyObject?.name !== 'player-vehicle') return
+          const now = performance.now() / 1000
+          if (now - lastBotHitAtRef.current < 0.25) return
+          lastBotHitAtRef.current = now
+          bumpWobbleRef.current = 1
+
+          const botRb = rbRef.current
+          const playerRb = other.rigidBody
+          if (!botRb || !playerRb) return
+
+          const bPos = botRb.translation()
+          const pPos = playerRb.translation()
+          const pVel = playerRb.linvel()
+          const dx = bPos.x - pPos.x
+          const dz = bPos.z - pPos.z
+          const dist = Math.hypot(dx, dz) || 1
+          const nx = dx / dist
+          const nz = dz / dist
+
+          const latDot = nx * scratchRight.x + nz * scratchRight.z
+          const latSign = Math.abs(latDot) > 0.15 ? Math.sign(latDot) : slotIndex % 2 === 0 ? 1 : -1
+          const impactSpeed = Math.hypot(pVel.x, pVel.z)
+
+          triggerWorldImpactDamage(
+            botDamageRig,
+            bPos,
+            smoothYawRef.current ?? 0,
+            {
+              x: (pPos.x + bPos.x) * 0.5,
+              y: bPos.y + 0.55,
+              z: (pPos.z + bPos.z) * 0.5,
+            },
+            Math.max(impactSpeed, 14),
+          )
+
+          // Shove bot laterally & spin nose subtly like a real-world sideswipe / PIT nudge
+          hitLateralVelRef.current = latSign * Math.min(11, 5.5 + impactSpeed * 0.12)
+          hitYawOffsetRef.current = Math.max(
+            -0.38,
+            Math.min(0.38, hitYawOffsetRef.current - latSign * 0.26),
+          )
+
+          // Transfer forward momentum if rear-ended instead of bogging down speed
+          const botFwdX = scratchTangent.x * direction
+          const botFwdZ = scratchTangent.z * direction
+          const playerAlongBotFwd = pVel.x * botFwdX + pVel.z * botFwdZ
+          if (playerAlongBotFwd > currentSpeedRef.current + 2) {
+            hitSpeedBoostRef.current = Math.min(
+              14,
+              (playerAlongBotFwd - currentSpeedRef.current) * 0.5 + 3.5,
+            )
+          }
+        }}
+      >
+        <ConvexHullCollider args={[hulls.lower]} />
+        <ConvexHullCollider args={[hulls.mid]} />
+        <ConvexHullCollider args={[hulls.upper]} />
+      </RigidBody>
+    </>
+  )
+}
+
+interface ModeTrafficVehiclesProps {
+  mode: GameModeId
+  playerVehicleId: VehicleId
+  raceSessionId: number
+  playerStartProgressRef: React.RefObject<number>
+  trackCurveRef: React.RefObject<CatmullRomCurve3 | null>
+  trafficStatesRef: React.RefObject<TrafficRuntimeState[]>
+  racePausedRef: React.RefObject<boolean>
+  playerProgressRef: React.RefObject<number>
+}
+
+function ModeTrafficVehicles({
+  mode,
+  playerVehicleId,
+  raceSessionId,
+  playerStartProgressRef,
+  trackCurveRef,
+  trafficStatesRef,
+  racePausedRef,
+  playerProgressRef,
+}: ModeTrafficVehiclesProps) {
+  const specs = useMemo<TrafficCarSpec[]>(() => {
+    const startT = playerStartProgressRef.current
+    const shuffledColors = shuffleArray(BOT_PAINT_SWATCHES)
+
+    if (mode === 'race') {
+      // Select 4 distinct rival cars, sort by performance rating so faster cars hold Pole/P2,
+      // and calibrate each bot's physics profile from its actual Garage stats
+      const playerVehicle = VEHICLE_BY_ID[playerVehicleId] ?? VEHICLES[0]
+      const highTierPool = shuffleArray(VEHICLES.filter((v) => v.stats.speed >= 74))
+      const allPool = shuffleArray(VEHICLES)
+      const usedIds = new Set<VehicleId>()
+      const pickedBots = Array.from({ length: 4 }, (_, idx) => {
+        const pick =
+          (idx < 2 ? highTierPool.find((v) => !usedIds.has(v.id)) : undefined) ??
+          allPool.find((v) => !usedIds.has(v.id)) ??
+          allPool[idx % allPool.length]
+        usedIds.add(pick.id)
+        return pick
+      })
+      const selectedBots = [...pickedBots].sort(
+        (a, b) =>
+          b.stats.speed * 0.72 + b.stats.handling * 0.28 - (a.stats.speed * 0.72 + a.stats.handling * 0.28),
+      )
+      const botProfiles = buildRaceBotProfiles(playerVehicle, selectedBots)
+      const raceGrid = [
+        { progress: 0.996, lane: -2.4 }, // P1 Pole
+        { progress: 0.991, lane: 2.4 },  // P2
+        { progress: 0.986, lane: -2.4 }, // P3
+        { progress: 0.981, lane: 2.4 },  // P4
+      ]
+      return raceGrid.map((slot, idx) => {
+        const botCfg = selectedBots[idx % selectedBots.length]
+        const swatch = shuffledColors[idx % shuffledColors.length]
+        const profile = botProfiles[idx]
+        return {
+          id: `race-bot-${idx}-${raceSessionId}`,
+          vehicleId: botCfg.id,
+          name: botCfg.name,
+          url: botCfg.modelUrl,
+          paintColor: swatch.hex,
+          accentColor: swatch.accentHex,
+          initialProgress: slot.progress,
+          lateralOffset: slot.lane,
+          speed: profile.straightSpeedMs,
+          direction: 1,
+          weaveAmp: 0.85,
+          isRaceBot: true,
+          raceProfile: profile,
+        }
+      })
+    }
+
+    const randomPool = shuffleArray(VEHICLES)
+    const pickCar = (idx: number) => randomPool[idx % randomPool.length]
+    const pickSwatch = (idx: number) => shuffledColors[idx % shuffledColors.length]
+
+    if (mode === 'wrong-side') {
+      const lanes = [-3.4, 0, 3.4, -2.6, 2.6, -0.4, 3.2, -3.1]
+      return lanes.map((lane, idx) => {
+        const cfg = pickCar(idx)
+        const swatch = pickSwatch(idx)
+        return {
+          id: `wrong-side-${idx}-${raceSessionId}`,
+          vehicleId: cfg.id,
+          name: cfg.name,
+          url: cfg.modelUrl,
+          paintColor: swatch.hex,
+          accentColor: swatch.accentHex,
+          initialProgress: (startT + 0.08 + idx * 0.115) % 1,
+          lateralOffset: lane,
+          speed: 25 + (idx % 4) * 2.8,
+          direction: -1,
+        }
+      })
+    }
+
+    // traffic-rush: dense multi-lane highway traffic
+    return Array.from({ length: 10 }, (_, idx) => {
+      const oncoming = idx % 3 === 0
+      const cfg = pickCar(idx)
+      const swatch = pickSwatch(idx)
+      return {
+        id: `traffic-rush-${idx}-${raceSessionId}`,
+        vehicleId: cfg.id,
+        name: cfg.name,
+        url: cfg.modelUrl,
+        paintColor: swatch.hex,
+        accentColor: swatch.accentHex,
+        initialProgress: (startT + 0.05 + idx * 0.092) % 1,
+        lateralOffset: oncoming ? -3.4 : idx % 2 === 0 ? 3.3 : 0.2,
+        speed: oncoming ? 26 + (idx % 2) * 3 : 18 + (idx % 3) * 3.2,
+        direction: oncoming ? -1 : 1,
+      }
+    })
+  }, [mode, playerVehicleId, raceSessionId, playerStartProgressRef])
+
+  useEffect(() => {
+    trafficStatesRef.current = new Array(specs.length)
+    return () => {
+      trafficStatesRef.current = []
+    }
+  }, [specs.length, trafficStatesRef])
+
+  return (
+    <>
+      {specs.map((spec, idx) => (
+        <TrafficCar
+          key={spec.id}
+          {...spec}
+          slotIndex={idx}
+          trackCurveRef={trackCurveRef}
+          trafficStatesRef={trafficStatesRef}
+          racePausedRef={racePausedRef}
+          playerProgressRef={playerProgressRef}
+        />
+      ))}
+    </>
+  )
+}
+
+export interface GameSceneProps {
+  vehicleId: VehicleId
+  selectedMode: GameModeId
+  started: boolean
+  raceSessionId: number
+  cameraMode: DrivingCameraMode
+  onCycleCamera: () => void
+  onReady: () => void
+  onCinematicChange: (label: string) => void
+  onTelemetryChange: (speedKmh: number, driftDegrees: number) => void
+  onModeHudChange: (state: ModeHudState) => void
+}
+
+export const GameScene = memo(function GameScene({
+  vehicleId,
+  selectedMode,
+  started,
+  raceSessionId,
+  cameraMode,
+  onCycleCamera,
+  onReady,
+  onCinematicChange,
+  onTelemetryChange,
+  onModeHudChange,
+}: GameSceneProps) {
+  const trackCurveRef = useRef<CatmullRomCurve3 | null>(null)
+  const sunLightRef = useRef<Object3D>(null)
+  const playerSplineRef = useRef(0.02)
+  const playerRaceProgressRef = useRef(0)
+  const trafficStatesRef = useRef<TrafficRuntimeState[]>([])
+  const racePausedRef = useRef(false)
+  const sparkQueueRef = useRef<SparkBurstRequest[]>([])
+  const pendingPoleSmashRef = useRef<
+    Array<{ kind: StreetPoleKind; pos: [number, number, number]; speed: number }>
+  >([])
+  const [roadSignContext, setRoadSignContext] = useState<RoadSignPlacementContext | null>(null)
+  const [streetPoles, setStreetPoles] = useState<StreetPoleSpawn[]>([])
+  const [boostPads, setBoostPads] = useState<BoostPadConfig[]>([])
+  const [propResetVersion, setPropResetVersion] = useState(0)
+  const playerWorldPosRef = useRef({ x: -130, y: 0.1, z: 150 })
+  const pendingBoostPadQueueRef = useRef<BoostPadConfig[]>([])
+  const driftEmitRef = useRef<DriftEmitState>({
+    active: false,
+    intensity: 0,
+    rearLeft: new Vector3(),
+    rearRight: new Vector3(),
+    velX: 0,
+    velZ: 0,
+    moveYaw: 0,
+  })
+  const nitroEmitRef = useRef<NitroEmitState>({
+    active: false,
+    strength: 0,
+    carPos: new Vector3(),
+    carYaw: 0,
+    velX: 0,
+    velY: 0,
+    velZ: 0,
+    exhaustOffsets: [],
+  })
+
+  useEffect(() => {
+    setPropResetVersion((v) => v + 1)
+  }, [started, selectedMode, raceSessionId])
+
+  const sunTarget = useMemo(() => {
+    const obj = new Object3D()
+    obj.position.set(-130, 0, 153)
+    return obj
+  }, [])
+
+  const handleCurveReady = useMemo(
+    () => (curve: CatmullRomCurve3) => {
+      trackCurveRef.current = curve
+    },
+    [],
+  )
+
+  const handleRoadSignsReady = useMemo(
+    () => (context: RoadSignPlacementContext) => {
+      setRoadSignContext(context)
+    },
+    [],
+  )
+
+  const handlePolesReady = useMemo(
+    () => (poles: StreetPoleSpawn[]) => {
+      setStreetPoles(poles)
+    },
+    [],
+  )
+
+  const handleBoostPadsReady = useMemo(
+    () => (pads: BoostPadConfig[]) => {
+      setBoostPads(pads)
+    },
+    [],
+  )
+
+  const handleBoostPadTrigger = useMemo(
+    () => (pad: BoostPadConfig) => {
+      pendingBoostPadQueueRef.current.push(pad)
+    },
+    [],
+  )
+
+  const handlePoleHit = useMemo(
+    () => (kind: StreetPoleKind, pos: [number, number, number], speed: number) => {
+      pendingPoleSmashRef.current.push({ kind, pos, speed })
+      sparkQueueRef.current.push({ x: pos[0], y: pos[1], z: pos[2], kind: 'pole' })
+    },
+    [],
+  )
+
+  return (
+    <>
+      <color attach="background" args={['#432c52']} />
+      <fog attach="fog" args={['#432c52', 175, 480]} />
+
+      <RealisticSky sunDirection={DUSK_SUN_OFFSET} />
+
+      <ambientLight intensity={0.42} />
+      <hemisphereLight args={['#b8a5e8', '#151221', 0.64]} />
+      <primitive object={sunTarget} />
+      <directionalLight
+        ref={sunLightRef as React.RefObject<never>}
+        position={[-130 + DUSK_SUN_OFFSET[0], DUSK_SUN_OFFSET[1], 153 + DUSK_SUN_OFFSET[2]]}
+        target={sunTarget}
+        color="#ffe2c4"
+        intensity={2.25}
+        castShadow
+        shadow-mapSize-width={2048}
+        shadow-mapSize-height={2048}
+        shadow-camera-near={1}
+        shadow-camera-far={260}
+        shadow-camera-left={-75}
+        shadow-camera-right={75}
+        shadow-camera-top={75}
+        shadow-camera-bottom={-75}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.03}
+      />
+
+      <SceneEnvironment background={false} environmentIntensity={1.08} />
+
+      <ClassicMap
+        onCurveReady={handleCurveReady}
+        onRoadSignsReady={handleRoadSignsReady}
+        onPolesReady={handlePolesReady}
+        onBoostPadsReady={handleBoostPadsReady}
+      />
+
+      <TrackBoostPads
+        pads={boostPads}
+        playerPosRef={playerWorldPosRef}
+        onBoostTriggered={handleBoostPadTrigger}
+      />
+
+      <InteractiveStreetPoles
+        poles={streetPoles}
+        resetVersion={propResetVersion}
+        onPoleHit={handlePoleHit}
+      />
+
+      <TrackRoadSigns
+        context={roadSignContext}
+        resetVersion={propResetVersion}
+        onSignHit={handlePoleHit}
+      />
+
+      <HeroDriveVehicle
+        vehicleId={vehicleId}
+        selectedMode={selectedMode}
+        started={started}
+        raceSessionId={raceSessionId}
+        cameraMode={cameraMode}
+        onCycleCamera={onCycleCamera}
+        trackCurveRef={trackCurveRef}
+        splineProgressRef={playerSplineRef}
+        playerRaceProgressRef={playerRaceProgressRef}
+        playerWorldPosRef={playerWorldPosRef}
+        driftEmitRef={driftEmitRef}
+        nitroEmitRef={nitroEmitRef}
+        pendingBoostPadQueueRef={pendingBoostPadQueueRef}
+        trafficStatesRef={trafficStatesRef}
+        racePausedRef={racePausedRef}
+        sparkQueueRef={sparkQueueRef}
+        pendingPoleSmashRef={pendingPoleSmashRef}
+        sunLightRef={sunLightRef}
+        sunTarget={sunTarget}
+        onCinematicChange={onCinematicChange}
+        onTelemetryChange={onTelemetryChange}
+        onModeHudChange={onModeHudChange}
+      />
+
+      <DriftEffects emitRef={driftEmitRef} />
+      <NitroTrailParticles emitRef={nitroEmitRef} />
+      <ImpactSparks burstQueueRef={sparkQueueRef} />
+
+      {started && (
+        <ModeTrafficVehicles
+          mode={selectedMode}
+          playerVehicleId={vehicleId}
+          raceSessionId={raceSessionId}
+          playerStartProgressRef={playerSplineRef}
+          trackCurveRef={trackCurveRef}
+          trafficStatesRef={trafficStatesRef}
+          racePausedRef={racePausedRef}
+          playerProgressRef={playerRaceProgressRef}
+        />
+      )}
+
+      <SceneReadySignal onReady={onReady} />
+    </>
+  )
+})

@@ -1,0 +1,293 @@
+import { VEHICLE_BY_ID, VEHICLES, type VehicleId } from '../data/vehicles'
+import { racingAudio } from '../utils/racingAudio'
+import { computeVehicleDynamics } from '../utils/vehiclePhysics'
+import { CurrencyCoinIcon, SoundIcon } from './HudIcons'
+import './InventoryPage.css'
+
+export interface InventoryPageProps {
+  credits: number
+  unlockedVehicles: VehicleId[]
+  equippedVehicleId: VehicleId
+  previewVehicleId: VehicleId
+  soundMuted: boolean
+  onToggleSound: () => void
+  onPreviewVehicle: (id: VehicleId) => void
+  onUnlockVehicle: (id: VehicleId) => void
+  onEquipVehicle: (id: VehicleId) => void
+  onBack: () => void
+}
+
+/** Angular motorsport security padlock icon aligned with the ZIG RACE HUD aesthetic. */
+function RacingLockIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M7.5 10V7.2L10 4.5H14L16.5 7.2V10"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="square"
+      />
+      <polygon
+        points="5,10 19,10 20.5,12 20.5,19.5 18.5,21.5 5.5,21.5 3.5,19.5 3.5,12"
+        fill="rgba(239, 68, 68, 0.22)"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinejoin="miter"
+      />
+      <polygon points="12,13 13.7,15 12.8,18.2 11.2,18.2 10.3,15" fill="currentColor" />
+    </svg>
+  )
+}
+
+export function InventoryPage({
+  credits,
+  unlockedVehicles,
+  equippedVehicleId,
+  previewVehicleId,
+  soundMuted,
+  onToggleSound,
+  onPreviewVehicle,
+  onUnlockVehicle,
+  onEquipVehicle,
+  onBack,
+}: InventoryPageProps) {
+  const preview = VEHICLE_BY_ID[previewVehicleId]
+  const previewDynamics = computeVehicleDynamics(preview)
+  const isAlreadyEquipped = previewVehicleId === equippedVehicleId
+  const isLocked = !unlockedVehicles.includes(previewVehicleId)
+  const canAfford = credits >= preview.price
+  const shortfall = Math.max(0, preview.price - credits)
+
+  return (
+    <div className="inventory-page">
+      <header className="inventory-page__top">
+        <div className="inventory-page__top-left">
+          <button
+            type="button"
+            className={`inventory-page__sound-btn${
+              soundMuted ? ' inventory-page__sound-btn--muted' : ''
+            }`}
+            onClick={onToggleSound}
+            title={soundMuted ? 'Unmute Audio [M]' : 'Mute Audio [M]'}
+            aria-label={soundMuted ? 'Unmute audio' : 'Mute audio'}
+            aria-pressed={soundMuted}
+          >
+            <SoundIcon muted={soundMuted} size={19} />
+            <span className="inventory-page__sound-key">M</span>
+          </button>
+          <button type="button" className="inventory-page__back" onClick={onBack}>
+            ← Back
+          </button>
+          <h1 className="inventory-page__heading">Garage // Car Inventory</h1>
+        </div>
+
+        <div className="inventory-page__top-right">
+          <div className="inventory-page__credits-pill" aria-label="Available Credits">
+            <CurrencyCoinIcon size={19} className="inventory-page__coin-icon" />
+            <span className="inventory-page__credits-val">
+              {credits.toLocaleString()}
+              <span className="inventory-page__credits-unit">CR</span>
+            </span>
+          </div>
+
+          <div className="inventory-page__filters">
+            <span className="inventory-page__filter-btn inventory-page__filter-btn--active">
+              Unlocked ({unlockedVehicles.length}/{VEHICLES.length})
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <div className="inventory-page__middle">
+        <aside className="inventory-page__info-card">
+          <p className="inventory-page__cat">{preview.category}</p>
+          <h2 className="inventory-page__name">{preview.name}</h2>
+
+          <div className="inventory-page__stats">
+            <div className="inventory-page__stat-row">
+              <div className="inventory-page__stat-meta">
+                <span>Top Speed</span>
+                <span>
+                  {previewDynamics.topSpeedKmh} km/h ({preview.stats.speed})
+                </span>
+              </div>
+              <div className="inventory-page__stat-track">
+                <div
+                  className="inventory-page__stat-fill"
+                  style={{ width: `${preview.stats.speed}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="inventory-page__stat-row">
+              <div className="inventory-page__stat-meta">
+                <span>Handling</span>
+                <span>
+                  GRIP {previewDynamics.normalLateralGrip.toFixed(1)} ({preview.stats.handling})
+                </span>
+              </div>
+              <div className="inventory-page__stat-track">
+                <div
+                  className="inventory-page__stat-fill"
+                  style={{ width: `${preview.stats.handling}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="inventory-page__stat-row">
+              <div className="inventory-page__stat-meta">
+                <span>Drift Control</span>
+                <span>
+                  {Math.round((1 - previewDynamics.driftThrottleLoss) * 100)}% PWR ({preview.stats.drift})
+                </span>
+              </div>
+              <div className="inventory-page__stat-track">
+                <div
+                  className="inventory-page__stat-fill"
+                  style={{ width: `${preview.stats.drift}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="inventory-page__spec-strip">
+              <span>N2O MAX {previewDynamics.nitroTopSpeedKmh} KM/H</span>
+              <span>YAW {previewDynamics.baseMaxYawRate.toFixed(2)} RAD/S</span>
+            </div>
+          </div>
+        </aside>
+
+        {isLocked && (
+          <div className="inventory-page__showroom-lock" aria-label="Vehicle locked">
+            <div className="inventory-page__lock-shield">
+              <svg
+                className="inventory-page__lock-ring"
+                viewBox="0 0 100 100"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="45"
+                  fill="none"
+                  stroke="rgba(239, 68, 68, 0.35)"
+                  strokeWidth="1.5"
+                  strokeDasharray="16 8 4 8"
+                />
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="38"
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.14)"
+                  strokeWidth="1"
+                  strokeDasharray="6 6"
+                />
+              </svg>
+              <div className="inventory-page__lock-core">
+                <RacingLockIcon className="inventory-page__showroom-lock-icon" />
+              </div>
+            </div>
+
+            <div className="inventory-page__lock-banner">
+              <span className="inventory-page__lock-hazard" />
+              <span className="inventory-page__showroom-lock-text">
+                {canAfford
+                  ? `Ready to Unlock • ${preview.price.toLocaleString()} CR`
+                  : `Locked • ${preview.price.toLocaleString()} CR`}
+              </span>
+              <span className="inventory-page__lock-hazard" />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <footer className="inventory-page__bottom">
+        <div className="inventory-page__carousel" role="listbox" aria-label="Cars">
+          {VEHICLES.map((item) => {
+            const isSelected = item.id === previewVehicleId
+            const isEquipped = item.id === equippedVehicleId
+            const itemLocked = !unlockedVehicles.includes(item.id)
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`inventory-page__card${
+                  isSelected ? ' inventory-page__card--selected' : ''
+                }${itemLocked ? ' inventory-page__card--locked' : ''}`}
+                onClick={() => {
+                  if (itemLocked) racingAudio.playUiLocked()
+                  else racingAudio.playUiClick()
+                  onPreviewVehicle(item.id)
+                }}
+              >
+                <div className="inventory-page__card-top">
+                  <span className="inventory-page__card-kind">{item.category}</span>
+                  {isEquipped && (
+                    <span className="inventory-page__card-equipped">Equipped</span>
+                  )}
+                </div>
+                <div className="inventory-page__card-name">{item.name}</div>
+                {itemLocked && (
+                  <div className="inventory-page__card-locked-chip">
+                    <RacingLockIcon className="inventory-page__chip-lock-icon" />
+                    <span>{item.price.toLocaleString()} CR</span>
+                  </div>
+                )}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="inventory-page__actions">
+          {isLocked ? (
+            <button
+              type="button"
+              disabled={!canAfford}
+              className={`inventory-page__equip-btn${
+                canAfford
+                  ? ' inventory-page__equip-btn--unlock'
+                  : ' inventory-page__equip-btn--locked'
+              }`}
+              onClick={() => onUnlockVehicle(previewVehicleId)}
+            >
+              {canAfford ? (
+                <span className="inventory-page__unlock-label">
+                  <CurrencyCoinIcon size={17} />
+                  <span>Unlock for {preview.price.toLocaleString()} CR</span>
+                </span>
+              ) : (
+                <>
+                  <RacingLockIcon className="inventory-page__btn-lock-icon" />
+                  <span>Need {shortfall.toLocaleString()} More CR</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`inventory-page__equip-btn${
+                isAlreadyEquipped ? ' inventory-page__equip-btn--equipped' : ''
+              }`}
+              onClick={() => onEquipVehicle(previewVehicleId)}
+            >
+              {isAlreadyEquipped ? 'Equipped • Back to Lobby' : 'Equip Car'}
+            </button>
+          )}
+        </div>
+
+        <p className="inventory-page__hint">
+          {isLocked && !canAfford
+            ? 'Race, drift & hit near misses to earn Credits • Drag to rotate'
+            : 'Drag to rotate'}
+        </p>
+      </footer>
+    </div>
+  )
+}

@@ -1,0 +1,678 @@
+import { useEffect, Suspense, useCallback, useRef, useState } from 'react'
+import { Canvas } from '@react-three/fiber'
+import { Physics } from '@react-three/rapier'
+import { ComboHud } from './components/ComboHud'
+import { GameScene, type DrivingCameraMode } from './components/GameScene'
+import { GarageShowroom } from './components/GarageShowroom'
+import { CurrencyCoinIcon, SoundIcon } from './components/HudIcons'
+import { InventoryPage } from './components/InventoryPage'
+import { MinimapRadar } from './components/MinimapRadar'
+import { NitroMeter, NitroSpeedOverlay } from './components/NitroMeter'
+import { SpeedometerGauge } from './components/SpeedometerGauge'
+import { MainMenu, type GameModeId } from './components/MainMenu'
+import { RacingLoader } from './components/RacingLoader'
+import { VEHICLES, type VehicleId } from './data/vehicles'
+import {
+  applyRunOutcome,
+  computeRaceWinRatioPct,
+  loadPlayerProgression,
+  purchaseVehicle,
+  savePlayerProgression,
+  type PlayerProgression,
+  type RunOutcomeSummary,
+} from './utils/progressionStore'
+import { racingAudio } from './utils/racingAudio'
+
+const MODE_LABELS: Record<GameModeId, string> = {
+  race: 'Race',
+  'wrong-side': 'Wrong Side',
+  'traffic-rush': 'Highway Traffic Rush',
+}
+
+export interface RacerStanding {
+  id: string
+  name: string
+  colorHex: string
+  isPlayer: boolean
+  position: number
+  lap: number
+  totalProgress: number
+  finished: boolean
+  finishTimeSec: number | null
+}
+
+export interface ModeHudState {
+  countdown: number // 1 -> 2 -> 3 before race launch; 0 = active
+  lap: number
+  totalLaps: number
+  position: number
+  totalRacers: number
+  score: number
+  nearMisses: number
+  distanceKm: number
+  elapsedSec: number
+  bannerText: string | null
+  bannerSeq: number
+  raceFinished: boolean
+  bestCombo: number
+  standings: RacerStanding[]
+}
+
+const INITIAL_MODE_HUD: ModeHudState = {
+  countdown: 0,
+  lap: 1,
+  totalLaps: 3,
+  position: 1,
+  totalRacers: 5,
+  score: 0,
+  nearMisses: 0,
+  distanceKm: 0,
+  elapsedSec: 0,
+  bannerText: null,
+  bannerSeq: 0,
+  raceFinished: false,
+  bestCombo: 1,
+  standings: [],
+}
+
+const CAMERA_MODES: Array<{ id: DrivingCameraMode; label: string }> = [
+  { id: 'chase', label: 'Chase' },
+  { id: 'wide', label: 'Wide' },
+  { id: 'cockpit', label: 'Inside Car' },
+]
+
+function formatOrdinal(pos: number): string {
+  if (pos === 1) return '1ST PLACE'
+  if (pos === 2) return '2ND PLACE'
+  if (pos === 3) return '3RD PLACE'
+  return `${pos}TH PLACE`
+}
+
+export function App() {
+  const [isSceneReady, setIsSceneReady] = useState(false)
+  const [loaderDone, setLoaderDone] = useState(false)
+  const [inInventory, setInInventory] = useState(false)
+  const [started, setStarted] = useState(false)
+  const [raceSessionId, setRaceSessionId] = useState(0)
+  const [selectedMode, setSelectedMode] = useState<GameModeId>('race')
+  const [drivingCamMode, setDrivingCamMode] = useState<DrivingCameraMode>('chase')
+  const [progression, setProgression] = useState<PlayerProgression>(() =>
+    loadPlayerProgression(),
+  )
+  const [previewVehicleId, setPreviewVehicleId] = useState<VehicleId>(
+    () => loadPlayerProgression().equippedVehicleId ?? VEHICLES[0].id,
+  )
+  const [showColliders, setShowColliders] = useState(false)
+  const [soundMuted, setSoundMuted] = useState(() => racingAudio.isMuted())
+  const [cinematicLabel, setCinematicLabel] = useState('CAM 01 // FRONT TRACKING')
+  const [driftDeg, setDriftDeg] = useState(0)
+  const [modeHud, setModeHud] = useState<ModeHudState>(INITIAL_MODE_HUD)
+  const [rewardToast, setRewardToast] = useState<{
+    id: number
+    text: string
+    tone: 'reward' | 'go' | 'lost' | 'nitro'
+  } | null>(null)
+  const [lastRunOutcome, setLastRunOutcome] = useState<RunOutcomeSummary | null>(null)
+  const bankedSessionRef = useRef(-1)
+  const lastBannerSeqRef = useRef(0)
+  const rewardTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!started || modeHud.countdown > 0 || modeHud.raceFinished) {
+      setRewardToast(null)
+      if (!started || modeHud.bannerSeq === 0) lastBannerSeqRef.current = 0
+      return
+    }
+    if (modeHud.bannerText && modeHud.bannerSeq > 0 && modeHud.bannerSeq !== lastBannerSeqRef.current) {
+      lastBannerSeqRef.current = modeHud.bannerSeq
+      const txt = modeHud.bannerText
+      const tone: 'reward' | 'go' | 'lost' | 'nitro' = /LOST/i.test(txt)
+        ? 'lost'
+        : /BOOST PAD/i.test(txt)
+          ? 'nitro'
+          : /^(GO!|LAP |FINAL LAP|WRONG SIDE|HIGHWAY|1ST|2ND|3RD|FINISHED)/i.test(txt)
+            ? 'go'
+            : 'reward'
+      setRewardToast({ id: modeHud.bannerSeq, text: txt, tone })
+      if (rewardTimerRef.current !== null) {
+        window.clearTimeout(rewardTimerRef.current)
+      }
+      rewardTimerRef.current = window.setTimeout(() => {
+        setRewardToast((cur) => (cur?.id === modeHud.bannerSeq ? null : cur))
+        rewardTimerRef.current = null
+      }, 1400)
+    }
+  }, [started, modeHud.countdown, modeHud.raceFinished, modeHud.bannerText, modeHud.bannerSeq])
+
+  useEffect(() => {
+    return () => {
+      if (rewardTimerRef.current !== null) {
+        window.clearTimeout(rewardTimerRef.current)
+      }
+    }
+  }, [])
+
+  const equippedVehicleId = progression.equippedVehicleId
+
+  const handleSceneReady = useCallback(() => {
+    setIsSceneReady(true)
+  }, [])
+
+  const handleLoaderComplete = useCallback(() => {
+    setLoaderDone(true)
+  }, [])
+
+  const handleTelemetryChange = useCallback((_kmh: number, drift: number) => {
+    setDriftDeg(drift)
+  }, [])
+
+  const handleModeHudChange = useCallback((next: ModeHudState) => {
+    setModeHud(next)
+  }, [])
+
+  const bankSessionProgress = useCallback(
+    (hud: ModeHudState, session: number) => {
+      if (bankedSessionRef.current === session) return
+      bankedSessionRef.current = session
+      const { next, summary } = applyRunOutcome(progression, {
+        mode: selectedMode,
+        score: hud.score,
+        nearMisses: hud.nearMisses,
+        distanceKm: hud.distanceKm,
+        bestCombo: hud.bestCombo,
+        position: hud.position,
+        elapsedSec: hud.elapsedSec,
+        raceFinished: hud.raceFinished,
+      })
+      setProgression(next)
+      if (summary.creditsEarned > 0) {
+        setLastRunOutcome(summary)
+      }
+    },
+    [progression, selectedMode],
+  )
+
+  useEffect(() => {
+    if (started && selectedMode === 'race' && modeHud.raceFinished) {
+      bankSessionProgress(modeHud, raceSessionId)
+    }
+  }, [started, selectedMode, modeHud, raceSessionId, bankSessionProgress])
+
+  const handleReturnToLobby = useCallback(() => {
+    bankSessionProgress(modeHud, raceSessionId)
+    setStarted(false)
+  }, [bankSessionProgress, modeHud, raceSessionId])
+
+  const handleOpenInventory = useCallback(() => {
+    racingAudio.playUiClick()
+    setPreviewVehicleId(equippedVehicleId)
+    setInInventory(true)
+  }, [equippedVehicleId])
+
+  const handleUnlockVehicle = useCallback(
+    (id: VehicleId) => {
+      const result = purchaseVehicle(progression, id)
+      if (!result.ok) {
+        racingAudio.playUiLocked()
+        return
+      }
+      racingAudio.playLapChime(true)
+      racingAudio.playUiConfirm()
+      setProgression(result.next)
+    },
+    [progression],
+  )
+
+  const handleEquipVehicle = useCallback(
+    (id: VehicleId) => {
+      if (!progression.unlockedVehicles.includes(id)) {
+        racingAudio.playUiLocked()
+        return
+      }
+      racingAudio.playUiConfirm()
+      const next: PlayerProgression = { ...progression, equippedVehicleId: id }
+      savePlayerProgression(next)
+      setProgression(next)
+      setInInventory(false)
+    },
+    [progression],
+  )
+
+  useEffect(() => {
+    racingAudio.bindGlobalUnlock()
+  }, [])
+
+  useEffect(() => {
+    racingAudio.setLobbyAmbience(loaderDone && !started)
+  }, [loaderDone, started])
+
+  const handleToggleSound = useCallback(() => {
+    racingAudio.unlock()
+    const nextMuted = racingAudio.toggleMuted()
+    setSoundMuted(nextMuted)
+    if (!nextMuted) racingAudio.playUiClick()
+  }, [])
+
+  const handleStartGame = useCallback(() => {
+    racingAudio.unlock()
+    racingAudio.playStartIgnition()
+    setLastRunOutcome(null)
+    setModeHud(INITIAL_MODE_HUD)
+    setRaceSessionId((prev) => prev + 1)
+    setStarted(true)
+  }, [])
+
+  const handleRestartRace = useCallback(() => {
+    bankSessionProgress(modeHud, raceSessionId)
+    racingAudio.unlock()
+    racingAudio.playStartIgnition()
+    setLastRunOutcome(null)
+    setModeHud(INITIAL_MODE_HUD)
+    setRaceSessionId((prev) => prev + 1)
+  }, [bankSessionProgress, modeHud, raceSessionId])
+
+  const handleCycleCamera = useCallback(() => {
+    setDrivingCamMode((prev) =>
+      prev === 'chase' ? 'wide' : prev === 'wide' ? 'cockpit' : 'chase',
+    )
+  }, [])
+
+  useEffect(() => {
+    if (!loaderDone) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape' && !e.repeat && !inInventory && started) {
+        racingAudio.playUiClick()
+        handleReturnToLobby()
+      } else if (e.code === 'KeyM' && !e.repeat) {
+        racingAudio.unlock()
+        const nextMuted = racingAudio.toggleMuted()
+        setSoundMuted(nextMuted)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [loaderDone, inInventory, started, handleReturnToLobby])
+
+  return (
+    <>
+      <RacingLoader
+        isSceneReady={isSceneReady}
+        onComplete={handleLoaderComplete}
+      />
+
+      {loaderDone && !inInventory && !started && (
+        <MainMenu
+          selectedMode={selectedMode}
+          onSelectMode={setSelectedMode}
+          equippedVehicleId={equippedVehicleId}
+          credits={progression.credits}
+          bestRecords={progression.bestRecords}
+          lastRunOutcome={lastRunOutcome}
+          onDismissRunOutcome={() => setLastRunOutcome(null)}
+          showColliders={showColliders}
+          onToggleColliders={() => setShowColliders((prev) => !prev)}
+          soundMuted={soundMuted}
+          onToggleSound={handleToggleSound}
+          cinematicLabel={cinematicLabel}
+          onOpenInventory={handleOpenInventory}
+          onStart={handleStartGame}
+        />
+      )}
+
+      {loaderDone && inInventory && (
+        <InventoryPage
+          credits={progression.credits}
+          unlockedVehicles={progression.unlockedVehicles}
+          equippedVehicleId={equippedVehicleId}
+          previewVehicleId={previewVehicleId}
+          soundMuted={soundMuted}
+          onToggleSound={handleToggleSound}
+          onPreviewVehicle={setPreviewVehicleId}
+          onUnlockVehicle={handleUnlockVehicle}
+          onEquipVehicle={handleEquipVehicle}
+          onBack={() => {
+            racingAudio.playUiClick()
+            setInInventory(false)
+          }}
+        />
+      )}
+
+      {loaderDone && !inInventory && started && (
+        <div className="drive-hud">
+          <NitroSpeedOverlay />
+          <div className="drive-hud__top">
+            <div className="drive-hud__left-top">
+              <button
+                type="button"
+                className="drive-hud__menu-btn"
+                onClick={() => {
+                  racingAudio.playUiClick()
+                  handleReturnToLobby()
+                }}
+              >
+                Menu
+              </button>
+              <button
+                type="button"
+                className={`drive-hud__sound-icon-btn${
+                  soundMuted ? ' drive-hud__sound-icon-btn--muted' : ''
+                }`}
+                onClick={handleToggleSound}
+                title={soundMuted ? 'Unmute Audio [M]' : 'Mute Audio [M]'}
+                aria-label={soundMuted ? 'Unmute audio' : 'Mute audio'}
+                aria-pressed={soundMuted}
+              >
+                <SoundIcon muted={soundMuted} size={18} />
+                <span className="drive-hud__sound-key">M</span>
+              </button>
+            </div>
+
+            <div className="drive-hud__mode-stats">
+              {selectedMode === 'race' && (
+                <>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">POS</span>
+                    <span className="drive-hud__stat-val">
+                      {modeHud.position}/{modeHud.totalRacers}
+                    </span>
+                  </div>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">LAP</span>
+                    <span className="drive-hud__stat-val">
+                      {modeHud.lap}/{modeHud.totalLaps}
+                    </span>
+                  </div>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">TIME</span>
+                    <span className="drive-hud__stat-val">
+                      {modeHud.elapsedSec.toFixed(1)}s
+                    </span>
+                  </div>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">PTS</span>
+                    <span className="drive-hud__stat-val">{modeHud.score}</span>
+                  </div>
+                </>
+              )}
+
+              {selectedMode === 'wrong-side' && (
+                <>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">NEAR MISS</span>
+                    <span className="drive-hud__stat-val">{modeHud.nearMisses}</span>
+                  </div>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">SCORE</span>
+                    <span className="drive-hud__stat-val">{modeHud.score}</span>
+                  </div>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">DIST</span>
+                    <span className="drive-hud__stat-val">
+                      {modeHud.distanceKm.toFixed(2)} KM
+                    </span>
+                  </div>
+                </>
+              )}
+
+              {selectedMode === 'traffic-rush' && (
+                <>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">OVERTAKES</span>
+                    <span className="drive-hud__stat-val">{modeHud.nearMisses}</span>
+                  </div>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">SCORE</span>
+                    <span className="drive-hud__stat-val">{modeHud.score}</span>
+                  </div>
+                  <div className="drive-hud__stat-pill">
+                    <span className="drive-hud__stat-label">DIST</span>
+                    <span className="drive-hud__stat-val">
+                      {modeHud.distanceKm.toFixed(2)} KM
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="drive-hud__right-top">
+              <div className="drive-hud__cam-switch" role="group" aria-label="Camera View">
+                <span className="drive-hud__cam-hint">CAM [C]</span>
+                {CAMERA_MODES.map((cam) => (
+                  <button
+                    key={cam.id}
+                    type="button"
+                    className={`drive-hud__cam-btn${
+                      drivingCamMode === cam.id ? ' drive-hud__cam-btn--active' : ''
+                    }`}
+                    onClick={() => {
+                      racingAudio.playUiClick()
+                      setDrivingCamMode(cam.id)
+                    }}
+                  >
+                    {cam.label}
+                  </button>
+                ))}
+              </div>
+              <div className="drive-hud__mode-badge">{MODE_LABELS[selectedMode]}</div>
+              <div className="drive-hud__credits-pill" aria-label="Player Credits">
+                <CurrencyCoinIcon size={18} className="drive-hud__coin-icon" />
+                <span className="drive-hud__credits-val">
+                  {progression.credits.toLocaleString()}
+                  <span className="drive-hud__credits-unit">CR</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {modeHud.countdown > 0 && (
+            <div className="drive-hud__countdown-wrap" aria-live="assertive">
+              <div className="drive-hud__countdown-pips">
+                {[1, 2, 3].map((pip) => (
+                  <span
+                    key={pip}
+                    className={`drive-hud__pip ${modeHud.countdown >= pip ? 'drive-hud__pip--lit' : ''}`}
+                  />
+                ))}
+              </div>
+              <div className="drive-hud__center-banner">{modeHud.countdown}</div>
+              <div className="drive-hud__countdown-sub">
+                STARTING GRID // 5 RACERS — CINEMATIC VIEW
+              </div>
+            </div>
+          )}
+
+          {rewardToast && (
+            <div
+              key={rewardToast.id}
+              className={`drive-hud__reward-toast drive-hud__reward-toast--${rewardToast.tone}`}
+            >
+              {rewardToast.text}
+            </div>
+          )}
+
+          {selectedMode === 'race' &&
+            !modeHud.raceFinished &&
+            modeHud.standings.length > 0 && (
+              <div className="drive-hud__standings" aria-label="Live Race Standings">
+                <div className="drive-hud__standings-title">RACE STANDINGS</div>
+                {modeHud.standings.map((racer) => (
+                  <div
+                    key={racer.id}
+                    className={`drive-hud__standings-row ${racer.isPlayer ? 'drive-hud__standings-row--player' : ''}`}
+                  >
+                    <span className="drive-hud__standings-pos">{racer.position}</span>
+                    <span
+                      className="drive-hud__standings-dot"
+                      style={{ backgroundColor: racer.colorHex }}
+                    />
+                    <span className="drive-hud__standings-name">
+                      {racer.name}
+                      {racer.isPlayer ? ' (YOU)' : ''}
+                    </span>
+                    <span className="drive-hud__standings-lap">
+                      {racer.finished ? 'FIN' : `L${racer.lap}`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+          {selectedMode === 'race' && modeHud.raceFinished && (
+            <div className="drive-hud__results-backdrop">
+              <div className="drive-hud__results-card">
+                <div className="drive-hud__results-kicker">3-LAP CIRCUIT COMPLETE</div>
+                <h2 className="drive-hud__results-title">
+                  {formatOrdinal(modeHud.position)}
+                </h2>
+                <div className="drive-hud__results-meta">
+                  <span>TIME {modeHud.elapsedSec.toFixed(2)}s</span>
+                  <span>SCORE {modeHud.score.toLocaleString()} PTS</span>
+                  <span>
+                    WIN RATIO {computeRaceWinRatioPct(progression.bestRecords.race)}% (
+                    {progression.bestRecords.race.wins}/{progression.bestRecords.race.racesPlayed})
+                  </span>
+                </div>
+
+                {lastRunOutcome && (
+                  <div className="drive-hud__results-payout">
+                    <span className="drive-hud__results-cr">
+                      +{lastRunOutcome.creditsEarned.toLocaleString()} CR EARNED
+                    </span>
+                    <span className="drive-hud__results-bank">
+                      BANK: {lastRunOutcome.newCreditsTotal.toLocaleString()} CR
+                    </span>
+                    {(lastRunOutcome.newBestTime || lastRunOutcome.newBestScore) && (
+                      <span className="drive-hud__results-record">
+                        {lastRunOutcome.newBestTime ? 'NEW BEST TIME!' : 'NEW HIGH SCORE!'}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="drive-hud__results-table">
+                  {modeHud.standings.map((racer) => (
+                    <div
+                      key={racer.id}
+                      className={`drive-hud__results-row ${racer.isPlayer ? 'drive-hud__results-row--player' : ''}`}
+                    >
+                      <span className="drive-hud__results-pos">#{racer.position}</span>
+                      <span
+                        className="drive-hud__standings-dot"
+                        style={{ backgroundColor: racer.colorHex }}
+                      />
+                      <span className="drive-hud__results-name">
+                        {racer.name}
+                        {racer.isPlayer ? ' • YOU' : ''}
+                      </span>
+                      <span className="drive-hud__results-time">
+                        {racer.finishTimeSec !== null
+                          ? `${racer.finishTimeSec.toFixed(2)}s`
+                          : `LAP ${racer.lap}/3`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="drive-hud__results-actions">
+                  <button
+                    type="button"
+                    className="drive-hud__results-btn drive-hud__results-btn--primary"
+                    onClick={handleRestartRace}
+                  >
+                    RACE AGAIN
+                  </button>
+                  <button
+                    type="button"
+                    className="drive-hud__results-btn"
+                    onClick={() => {
+                      racingAudio.playUiClick()
+                      handleReturnToLobby()
+                    }}
+                  >
+                    BACK TO LOBBY
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="drive-hud__bottom-stack">
+            <div className="drive-hud__gauges">
+              <div className="drive-hud__gauges-left">
+                <MinimapRadar size={160} />
+              </div>
+
+              <div className="drive-hud__key-hints" aria-label="Driving Controls">
+                <div className="drive-hud__key-item">
+                  <kbd className="drive-hud__kbd">W</kbd>
+                  <span className="drive-hud__key-label">Drive</span>
+                </div>
+                <div className="drive-hud__key-item">
+                  <span className="drive-hud__key-group">
+                    <kbd className="drive-hud__kbd">A</kbd>
+                    <kbd className="drive-hud__kbd">D</kbd>
+                  </span>
+                  <span className="drive-hud__key-label">Steer</span>
+                </div>
+                <div className="drive-hud__key-item">
+                  <kbd className="drive-hud__kbd">S</kbd>
+                  <span className="drive-hud__key-label">Brake</span>
+                </div>
+                <div className="drive-hud__key-item">
+                  <kbd className="drive-hud__kbd drive-hud__kbd--wide">Shift</kbd>
+                  <span className="drive-hud__key-label">Nitro</span>
+                </div>
+                <div className="drive-hud__key-item">
+                  <kbd className="drive-hud__kbd">C</kbd>
+                  <span className="drive-hud__key-label">Camera</span>
+                </div>
+                <div className="drive-hud__key-item">
+                  <kbd className="drive-hud__kbd drive-hud__kbd--wide">Esc</kbd>
+                  <span className="drive-hud__key-label">Menu</span>
+                </div>
+              </div>
+
+              <div className="drive-hud__gauges-right">
+                <ComboHud />
+                {driftDeg > 0 && (
+                  <div className="drive-hud__drift">DRIFT {driftDeg}°</div>
+                )}
+                <NitroMeter />
+                <SpeedometerGauge modeLabel={MODE_LABELS[selectedMode]} size={236} />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <Canvas
+        shadows
+        dpr={[1, 2]}
+        camera={{ position: [-122, 2.2, 156], fov: 46, near: 0.2, far: 1000 }}
+      >
+        <Suspense fallback={null}>
+          {inInventory ? (
+            <GarageShowroom previewVehicleId={previewVehicleId} />
+          ) : (
+            <Physics timeStep="vary" debug={showColliders} gravity={[0, -9.81, 0]}>
+              <GameScene
+                vehicleId={equippedVehicleId}
+                selectedMode={selectedMode}
+                started={started}
+                raceSessionId={raceSessionId}
+                cameraMode={drivingCamMode}
+                onCycleCamera={handleCycleCamera}
+                onReady={handleSceneReady}
+                onCinematicChange={setCinematicLabel}
+                onTelemetryChange={handleTelemetryChange}
+                onModeHudChange={handleModeHudChange}
+              />
+            </Physics>
+          )}
+        </Suspense>
+      </Canvas>
+    </>
+  )
+}
+
+export default App

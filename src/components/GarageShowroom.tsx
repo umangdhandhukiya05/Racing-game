@@ -1,0 +1,136 @@
+import { useEffect, useMemo, useRef } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
+import { Environment, Lightformer, OrbitControls, useGLTF } from '@react-three/drei'
+import { Box3, Group, Mesh } from 'three'
+import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
+import { VEHICLE_BY_ID, type VehicleId } from '../data/vehicles'
+
+export interface GarageShowroomProps {
+  previewVehicleId: VehicleId
+}
+
+export function GarageShowroom({ previewVehicleId }: GarageShowroomProps) {
+  const vehicle = VEHICLE_BY_ID[previewVehicleId]
+  const { scene } = useGLTF(vehicle.modelUrl)
+  const turntableRef = useRef<Group>(null)
+  const controlsRef = useRef<OrbitControlsImpl>(null)
+  const { camera } = useThree()
+
+  const { clonedScene, groundOffsetY } = useMemo(() => {
+    const clone = scene.clone(true)
+    clone.position.set(0, 0, 0)
+    clone.rotation.set(0, 0, 0)
+    clone.updateMatrixWorld(true)
+
+    clone.traverse((obj) => {
+      if (obj instanceof Mesh) {
+        obj.castShadow = true
+        obj.receiveShadow = true
+      }
+    })
+
+    const box = new Box3().setFromObject(clone)
+    const offset = Number.isFinite(box.min.y) ? -box.min.y : 0
+    return { clonedScene: clone, groundOffsetY: offset }
+  }, [scene])
+
+  useEffect(() => {
+    const persp = camera as { fov?: number; updateProjectionMatrix?: () => void }
+    if (persp.fov !== undefined) {
+      persp.fov = 46
+      persp.updateProjectionMatrix?.()
+    }
+
+    camera.position.set(4.15, 1.95, 4.65)
+    if (controlsRef.current) {
+      controlsRef.current.target.set(0, 0.45, 0)
+      controlsRef.current.update()
+    }
+    if (turntableRef.current) {
+      turntableRef.current.rotation.y = 0.45
+    }
+  }, [previewVehicleId, camera])
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(0.05, rawDelta)
+    if (turntableRef.current) {
+      turntableRef.current.rotation.y += dt * 0.24
+    }
+  })
+
+  return (
+    <>
+      <color attach="background" args={['#1a2844']} />
+      <fog attach="fog" args={['#1a2844', 12, 32]} />
+
+      <ambientLight intensity={0.55} />
+      <hemisphereLight args={['#c8dcff', '#0e1628', 0.85]} />
+      <directionalLight
+        position={[4.5, 7, 5]}
+        intensity={2.4}
+        castShadow
+        shadow-mapSize-width={2048}
+        shadow-mapSize-height={2048}
+        shadow-camera-near={0.5}
+        shadow-camera-far={25}
+        shadow-camera-left={-4.5}
+        shadow-camera-right={4.5}
+        shadow-camera-top={4.5}
+        shadow-camera-bottom={-4.5}
+        shadow-bias={-0.0003}
+      />
+      <directionalLight position={[-5, 3.5, -4]} intensity={0.9} color="#93c5fd" />
+
+      <Environment resolution={256} frames={1}>
+        <Lightformer
+          form="rect"
+          intensity={2.6}
+          color="#eef4ff"
+          position={[0, 8, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+          scale={[12, 8, 1]}
+        />
+        <Lightformer
+          form="rect"
+          intensity={1.8}
+          color="#ffcca8"
+          position={[-8, 3, 2]}
+          rotation={[0, Math.PI / 2, 0]}
+          scale={[10, 4, 1]}
+        />
+        <Lightformer
+          form="rect"
+          intensity={1.6}
+          color="#93c5fd"
+          position={[8, 3, -2]}
+          rotation={[0, -Math.PI / 2, 0]}
+          scale={[10, 4, 1]}
+        />
+      </Environment>
+
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.001, 0]} receiveShadow>
+        <circleGeometry args={[12, 64]} />
+        <shadowMaterial opacity={0.45} />
+      </mesh>
+
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.001, 0]}>
+        <ringGeometry args={[2.55, 2.6, 80]} />
+        <meshBasicMaterial color="#60a5fa" transparent opacity={0.22} />
+      </mesh>
+
+      <group ref={turntableRef}>
+        <primitive object={clonedScene} position={[0, groundOffsetY, 0]} />
+      </group>
+
+      <OrbitControls
+        ref={controlsRef}
+        makeDefault
+        enableDamping
+        dampingFactor={0.08}
+        enableZoom={false}
+        enablePan={false}
+        maxPolarAngle={Math.PI / 2 - 0.04}
+      />
+    </>
+  )
+}
