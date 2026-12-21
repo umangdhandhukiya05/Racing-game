@@ -11,18 +11,23 @@ import {
   type RapierRigidBody,
 } from '@react-three/rapier'
 import {
+  AmbientLight,
   Box3,
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
   CatmullRomCurve3,
+  Color,
   Euler,
+  Fog,
+  HemisphereLight,
   Material,
   Matrix3,
   Matrix4,
   Mesh,
   MeshStandardMaterial,
   Object3D,
+  PointLight,
   Quaternion,
   RepeatWrapping,
   SRGBColorSpace,
@@ -31,6 +36,12 @@ import {
 import { SkeletonUtils } from 'three-stdlib'
 import type { ModeHudState, RacerStanding } from '../App'
 import type { GameModeId } from './MainMenu'
+import {
+  DEFAULT_TRACK_ID,
+  TRACK_BY_ID,
+  type TrackConfig,
+  type TrackId,
+} from '../data/tracks'
 import {
   BOT_PAINT_SWATCHES,
   VEHICLE_BY_ID,
@@ -75,9 +86,12 @@ import { VehicleLights } from './VehicleLights'
 import { ImpactSparks, InteractiveStreetPoles, type SparkBurstRequest, type StreetPoleKind, type StreetPolePart, type StreetPoleSpawn } from './InteractiveProps'
 import { TrackRoadSigns, buildRoadSignBuildings, type RoadSignPlacementContext } from './RoadSigns'
 import { RealisticSky } from './RealisticSky'
-import { SceneEnvironment } from './SceneEnvironment'
+import { SakuraPetalsEffect } from './SakuraPetalsEffect'
+import { DAY_HDRI_URL, SceneEnvironment } from './SceneEnvironment'
+import { TrackObstacles } from './TrackObstacles'
 
 const DUSK_SUN_OFFSET: [number, number, number] = [82, 46, 62]
+const DAY_SUN_OFFSET: [number, number, number] = [65, 110, 75]
 import {
   applyCarImpactDamage,
   disposeCarDamageRig,
@@ -117,21 +131,33 @@ function triggerWorldImpactDamage(
   applyCarImpactDamage(rig, _dmgTmpPt, _dmgTmpDir, impactSpeed)
 }
 
-export const MAP_MODEL_URL = '/models/classic_map.glb'
-export const PRO_DRIFT_COUPE_URL = '/models/pro-drift-coupe.glb'
-export const DRIFT_MISSILE_URL = '/models/drift-missile.glb'
-export const BIKER_MODEL_URL = '/models/biker_rigged_tpose.glb'
+const BIKER_MODEL_URL = '/models/biker_rigged_tpose.glb'
 export type DrivingCameraMode = 'chase' | 'wide' | 'cockpit'
-const START_LINE_T = 0.008
 const RACE_TOTAL_LAPS = 3
 const RACE_COUNTDOWN_STEP_SEC = 1.1
 const RACE_COUNTDOWN_TOTAL_SEC = RACE_COUNTDOWN_STEP_SEC * 3
 
-function wrappedProgressOffset(t: number, startT = START_LINE_T): number {
+function wrappedProgressOffset(t: number, startT = 0.008): number {
   let diff = t - startT
   if (diff > 0.5) diff -= 1
   if (diff < -0.5) diff += 1
   return diff
+}
+
+function getGridProgressSlots(curveLengthM: number, track: TrackConfig) {
+  const safeLen = Math.max(400, curveLengthM)
+  const leadT = track.gridLeadMeters / safeLen
+  const rowT = track.gridRowSpacingMeters / safeLen
+  const normalize = (v: number) =>
+    track.isPointToPoint ? Math.max(0.002, Math.min(0.98, v)) : ((v % 1) + 1) % 1
+  return {
+    p1: normalize(track.startLineT - leadT),
+    p2: normalize(track.startLineT - leadT - rowT),
+    p3: normalize(track.startLineT - leadT - rowT * 2),
+    p4: normalize(track.startLineT - leadT - rowT * 3),
+    player: normalize(track.startLineT - leadT - rowT * 4),
+    camMid: normalize(track.startLineT - leadT - rowT * 1.8),
+  }
 }
 
 function shuffleArray<T>(items: T[]): T[] {
@@ -143,7 +169,7 @@ function shuffleArray<T>(items: T[]): T[] {
   return arr
 }
 
-useGLTF.preload(MAP_MODEL_URL)
+useGLTF.preload(TRACK_BY_ID[DEFAULT_TRACK_ID].modelUrl)
 useGLTF.preload(BIKER_MODEL_URL)
 for (const vehicle of VEHICLES) {
   useGLTF.preload(vehicle.modelUrl)
@@ -790,6 +816,102 @@ function extractTrackCurve(scene: Object3D): CatmullRomCurve3 {
   )
 }
 
+/**
+ * Extracts a closed Catmull-Rom centerline loop from `ROAD_EXPORT` in `new_map.glb`.
+ */
+function extractNewMapTrackCurve(scene: Object3D): CatmullRomCurve3 {
+  const roadNode = scene.getObjectByName('ROAD_EXPORT')
+  let roadMesh: Mesh | null = null
+  if (roadNode instanceof Mesh) {
+    roadMesh = roadNode
+  } else if (roadNode) {
+    roadNode.traverse((child) => {
+      if (!roadMesh && child instanceof Mesh) roadMesh = child
+    })
+  }
+
+  if (roadMesh) {
+    roadMesh.updateMatrixWorld(true)
+    const pos = roadMesh.geometry.getAttribute('position')
+    if (pos && pos.count >= 40) {
+      const m = roadMesh.matrixWorld
+      const a = new Vector3()
+      const b = new Vector3()
+      const topCenters: Vector3[] = []
+      for (let i = 0; i < pos.count - 1; i += 2) {
+        a.fromBufferAttribute(pos, i).applyMatrix4(m)
+        b.fromBufferAttribute(pos, i + 1).applyMatrix4(m)
+        if (a.y > -0.05 && b.y > -0.05) {
+          topCenters.push(new Vector3((a.x + b.x) * 0.5, 0.08, (a.z + b.z) * 0.5))
+        }
+      }
+      if (topCenters.length >= 20) {
+        const stride = Math.max(1, Math.floor(topCenters.length / 240))
+        const sampled: Vector3[] = []
+        for (let i = 0; i < topCenters.length; i += stride) {
+          sampled.push(topCenters[i])
+        }
+        if (sampled.length >= 12) {
+          return new CatmullRomCurve3(sampled, true, 'centripetal')
+        }
+      }
+    }
+  }
+
+  return extractTrackCurve(scene)
+}
+
+/**
+ * Extracts the 3.0km point-to-point sprint route from `Road` (`Road.001`) in `Blossam_map.glb`.
+ * Starts at (-384.7, 458.7) and ends at (384.3, -457.4) with no loop closure.
+ */
+function extractBlossomTrackCurve(scene: Object3D): CatmullRomCurve3 {
+  const roadNode = scene.getObjectByName('Road')
+  let roadMesh: Mesh | null = null
+  if (roadNode instanceof Mesh) {
+    roadMesh = roadNode
+  } else if (roadNode) {
+    roadNode.traverse((child) => {
+      if (!roadMesh && child instanceof Mesh) roadMesh = child
+    })
+  }
+
+  if (roadMesh) {
+    roadMesh.updateMatrixWorld(true)
+    const pos = roadMesh.geometry.getAttribute('position')
+    if (pos && pos.count >= 2340 * 4) {
+      const m = roadMesh.matrixWorld
+      const a = new Vector3()
+      const b = new Vector3()
+      const quadStarts: Vector3[] = []
+      for (let i = 0; i < pos.count - 3; i += 4) {
+        a.fromBufferAttribute(pos, i).applyMatrix4(m)
+        b.fromBufferAttribute(pos, i + 1).applyMatrix4(m)
+        quadStarts.push(new Vector3((a.x + b.x) * 0.5, 0.05, (a.z + b.z) * 0.5))
+      }
+      if (quadStarts.length >= 2000) {
+        const sprint: Vector3[] = []
+        for (let i = 0; i <= 1149; i++) sprint.push(quadStarts[i])
+        for (let i = 1990; i < quadStarts.length; i++) sprint.push(quadStarts[i])
+        const stride = Math.max(1, Math.floor(sprint.length / 220))
+        const sampled: Vector3[] = []
+        for (let i = 0; i < sprint.length; i += stride) {
+          sampled.push(sprint[i])
+        }
+        const last = sprint[sprint.length - 1]
+        if (sampled[sampled.length - 1] !== last) {
+          sampled.push(last)
+        }
+        if (sampled.length >= 20) {
+          return new CatmullRomCurve3(sampled, false, 'centripetal')
+        }
+      }
+    }
+  }
+
+  return extractTrackCurve(scene)
+}
+
 function extractStreetPolesFromNode(
   rootObj: Object3D,
   kind: StreetPoleKind,
@@ -978,6 +1100,7 @@ function extractStreetPolesFromNode(
 }
 
 interface ClassicMapProps {
+  track: TrackConfig
   onCurveReady: (curve: CatmullRomCurve3) => void
   onRoadSignsReady: (context: RoadSignPlacementContext) => void
   onPolesReady: (poles: StreetPoleSpawn[]) => void
@@ -985,12 +1108,13 @@ interface ClassicMapProps {
 }
 
 const ClassicMap = memo(function ClassicMap({
+  track,
   onCurveReady,
   onRoadSignsReady,
   onPolesReady,
   onBoostPadsReady,
 }: ClassicMapProps) {
-  const { scene } = useGLTF(MAP_MODEL_URL)
+  const { scene } = useGLTF(track.modelUrl)
 
   const surfaceTextures = useMemo(
     () => ({
@@ -1029,6 +1153,83 @@ const ClassicMap = memo(function ClassicMap({
     }
 
     scene.traverse((obj) => {
+      if (track.isBlossomCircuit) {
+        if (!(obj instanceof Mesh)) return
+        const selfName = obj.name || ''
+        const parentName = obj.parent?.name || ''
+        const isFoliageOrGround =
+          /^(Grass_Tuft|Hair_Tuft|Lite_Blossoms|Sakura_Blossoms|Road|Main_Plane|Center_Line|Edge_Lines|Lane_Dashes)/i.test(
+            selfName,
+          ) ||
+          /^(Grass_Field|Hair_Field|sakura|Sakura_Blossoms|Road|Main_Plane|Center_Line|Edge_Lines|Lane_Dashes)/i.test(
+            parentName,
+          )
+        obj.castShadow = !isFoliageOrGround
+        obj.receiveShadow = true
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+        for (const mat of mats) {
+          if (!(mat instanceof MeshStandardMaterial) || fixedMaterials.has(mat)) continue
+          fixedMaterials.add(mat)
+          if (mat.name === 'RT_Yellow' || mat.name === 'RT_White') {
+            mat.polygonOffset = true
+            mat.polygonOffsetFactor = -2
+            mat.polygonOffsetUnits = -2
+          }
+          if (mat.map) {
+            mat.map.colorSpace = SRGBColorSpace
+            mat.map.anisotropy = 8
+            mat.map.needsUpdate = true
+          }
+          mat.needsUpdate = true
+        }
+        return
+      }
+
+      if (track.isTunnelCircuit) {
+        const selfName = obj.name || ''
+        const parentName = obj.parent?.name || ''
+        if (
+          /^COL_/i.test(selfName) ||
+          /^COL_/i.test(parentName) ||
+          selfName === 'ROAD_GENERATOR' ||
+          parentName === 'ROAD_GENERATOR'
+        ) {
+          obj.visible = false
+          return
+        }
+        if (!(obj instanceof Mesh)) return
+        obj.castShadow = !/^TUN_/.test(selfName) && !/^ROAD_EXPORT/i.test(selfName) && !/^GROUND_PLANE/i.test(selfName)
+        obj.receiveShadow = true
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+        for (const mat of mats) {
+          if (!(mat instanceof MeshStandardMaterial) || fixedMaterials.has(mat)) continue
+          fixedMaterials.add(mat)
+          if (
+            mat.name === 'M_TRACK_MARKING_WHITE' ||
+            mat.name === 'M_TRACK_BARRIER' ||
+            mat.name === 'M_DECAL_TIRE_MARKS' ||
+            mat.name === 'M_DECAL_DRAIN_GRATE' ||
+            mat.name === 'M_DECAL_HAZARD'
+          ) {
+            mat.polygonOffset = true
+            mat.polygonOffsetFactor = -2
+            mat.polygonOffsetUnits = -2
+          } else if (/^MAT_T0\d_INT_BAKED$/i.test(mat.name)) {
+            // Push tunnel interior wall slightly back in depth so coplanar M_TRACK_BARRIER faces never z-fight
+            mat.polygonOffset = true
+            mat.polygonOffsetFactor = 2
+            mat.polygonOffsetUnits = 2
+          }
+          if (mat.map) {
+            mat.map.colorSpace = SRGBColorSpace
+            mat.map.anisotropy = 8
+            mat.map.needsUpdate = true
+          }
+          mat.needsUpdate = true
+        }
+        return
+      }
+
       if (/^LIB_/i.test(obj.name)) {
         obj.visible = false
         return
@@ -1102,6 +1303,150 @@ const ClassicMap = memo(function ClassicMap({
     const processedBuildingIds = new Set<number>()
 
     scene.traverse((obj) => {
+      if (track.isBlossomCircuit) {
+        if (/^(Road|Main_Plane)$/i.test(obj.name)) {
+          obj.traverse((child) => {
+            if (!(child instanceof Mesh)) return
+            const extracted = extractTrimeshFromMesh(child)
+            if (!extracted) return
+            trimeshes.push({
+              key: `blossom-road-${obj.name}-${child.id}`,
+              vertices: extracted.vertices,
+              indices: extracted.indices,
+              friction: 1.0,
+              surface: 'road',
+            })
+          })
+        } else if (/^Wooden_Fence$/i.test(obj.name)) {
+          obj.traverse((child) => {
+            if (!(child instanceof Mesh)) return
+            const extracted = extractTrimeshFromMesh(child)
+            if (!extracted) return
+            trimeshes.push({
+              key: `blossom-fence-${child.id}`,
+              vertices: extracted.vertices,
+              indices: extracted.indices,
+              friction: 0.05,
+              surface: 'barrier',
+            })
+          })
+        } else if (
+          /^(castle-turret|five-story-pagoda|public-bathhouse|shinto-shrine|temple-gate)(\.\d+)?$/i.test(
+            obj.name,
+          ) &&
+          !processedBuildingIds.has(obj.id)
+        ) {
+          processedBuildingIds.add(obj.id)
+          localBox.makeEmpty()
+          invParentMatrix.copy(obj.matrixWorld).invert()
+          obj.traverse((child) => {
+            if (!(child instanceof Mesh)) return
+            if (!child.geometry.boundingBox) child.geometry.computeBoundingBox()
+            if (!child.geometry.boundingBox) return
+            relMatrix.multiplyMatrices(invParentMatrix, child.matrixWorld)
+            tempBox.copy(child.geometry.boundingBox).applyMatrix4(relMatrix)
+            localBox.union(tempBox)
+          })
+          if (!localBox.isEmpty()) {
+            localBox.getSize(localSize)
+            localBox.getCenter(localCenter)
+            worldCenter.copy(localCenter).applyMatrix4(obj.matrixWorld)
+            obj.getWorldQuaternion(worldQuat)
+            obj.getWorldScale(worldScale)
+            const halfW = (localSize.x * Math.abs(worldScale.x)) / 2
+            const halfH = (localSize.y * Math.abs(worldScale.y)) / 2
+            const halfD = (localSize.z * Math.abs(worldScale.z)) / 2
+            if (halfW > 0.01 && halfH > 0.01 && halfD > 0.01) {
+              cuboids.push({
+                key: `blossom-bldg-${obj.name}-${obj.id}`,
+                position: [worldCenter.x, worldCenter.y, worldCenter.z],
+                quaternion: [worldQuat.x, worldQuat.y, worldQuat.z, worldQuat.w],
+                args: [halfW, halfH, halfD],
+              })
+            }
+          }
+        }
+        return
+      }
+
+      if (track.isTunnelCircuit) {
+        if (/^(ROAD_EXPORT|GROUND_PLANE)$/i.test(obj.name)) {
+          obj.traverse((child) => {
+            if (!(child instanceof Mesh)) return
+            const extracted = extractTrimeshFromMesh(child)
+            if (!extracted) return
+            trimeshes.push({
+              key: `new-road-${obj.name}-${child.id}`,
+              vertices: extracted.vertices,
+              indices: extracted.indices,
+              friction: 1.0,
+              surface: 'road',
+            })
+          })
+        } else if (/^TRACK_SIDEWALKS$/i.test(obj.name)) {
+          obj.traverse((child) => {
+            if (!(child instanceof Mesh)) return
+            const extracted = extractTrimeshFromMesh(child)
+            if (!extracted) return
+            trimeshes.push({
+              key: `new-sidewalk-${child.id}`,
+              vertices: extracted.vertices,
+              indices: extracted.indices,
+              friction: 0,
+              surface: 'sidewalk',
+            })
+          })
+        } else if (/^T0\d_SHELL$/i.test(obj.name)) {
+          obj.traverse((child) => {
+            if (!(child instanceof Mesh) || /^TUN_/.test(child.name)) return
+            const extracted = extractTrimeshFromMesh(child)
+            if (!extracted) return
+            trimeshes.push({
+              key: `new-tunnel-wall-${obj.name}-${child.id}`,
+              vertices: extracted.vertices,
+              indices: extracted.indices,
+              friction: 0.05,
+              surface: 'barrier',
+            })
+          })
+        } else if (/^TRACK_BARRIERS$/i.test(obj.name)) {
+          const chunks: Array<{ vertices: Float32Array; indices: Uint32Array }> = []
+          let totalVertFloats = 0
+          let totalIdx = 0
+          obj.traverse((child) => {
+            if (!(child instanceof Mesh)) return
+            const extracted = extractTrimeshFromMesh(child)
+            if (!extracted) return
+            chunks.push(extracted)
+            totalVertFloats += extracted.vertices.length
+            totalIdx += extracted.indices.length
+          })
+          if (chunks.length > 0) {
+            const mergedVerts = new Float32Array(totalVertFloats)
+            const mergedIndices = new Uint32Array(totalIdx)
+            let vFloatOffset = 0
+            let iOffset = 0
+            for (const c of chunks) {
+              const vBase = vFloatOffset / 3
+              mergedVerts.set(c.vertices, vFloatOffset)
+              for (let k = 0; k < c.indices.length; k++) {
+                mergedIndices[iOffset + k] = c.indices[k] + vBase
+              }
+              vFloatOffset += c.vertices.length
+              iOffset += c.indices.length
+            }
+            trimeshes.push({
+              key: 'new-track-barriers-merged',
+              vertices: mergedVerts,
+              indices: mergedIndices,
+              friction: 0.05,
+              surface: 'barrier',
+            })
+          }
+        }
+        return
+      }
+
       if (isLibraryTemplate(obj)) return
       if (BUILDING_COLLIDER_PATTERN.test(obj.name) && !processedBuildingIds.has(obj.id)) {
         processedBuildingIds.add(obj.id)
@@ -1211,19 +1556,24 @@ const ClassicMap = memo(function ClassicMap({
     return {
       buildingCuboids: cuboids,
       roadTrimeshes: trimeshes,
-      trackCurve: extractTrackCurve(scene),
+      trackCurve: track.isTunnelCircuit
+        ? extractNewMapTrackCurve(scene)
+        : track.isBlossomCircuit
+          ? extractBlossomTrackCurve(scene)
+          : extractTrackCurve(scene),
       streetPoles: poleSpawns,
     }
-  }, [scene, surfaceTextures])
+  }, [scene, surfaceTextures, track.isTunnelCircuit, track.isBlossomCircuit])
 
   useEffect(() => {
     onCurveReady(trackCurve)
     onPolesReady(streetPoles)
 
-    // Sync static minimap terrain geometry (road loop, buildings, stunt ramps, start line)
+    // Sync static minimap terrain geometry (road loop/sprint, buildings, stunt ramps, start line)
     liveHudTelemetry.trackPoints = trackCurve.getSpacedPoints(220).map((p) => ({ x: p.x, z: p.z }))
-    const slPos = trackCurve.getPointAt(START_LINE_T)
-    const slTan = trackCurve.getTangentAt(START_LINE_T).normalize()
+    liveHudTelemetry.trackClosed = !track.isPointToPoint
+    const slPos = trackCurve.getPointAt(track.startLineT)
+    const slTan = trackCurve.getTangentAt(track.startLineT).normalize()
     liveHudTelemetry.startLine = { x: slPos.x, z: slPos.z, tx: slTan.x, tz: slTan.z }
 
     const bQuat = new Quaternion()
@@ -1273,6 +1623,7 @@ const ClassicMap = memo(function ClassicMap({
     })
   }, [
     trackCurve,
+    track.startLineT,
     buildingCuboids,
     roadTrimeshes,
     streetPoles,
@@ -1299,6 +1650,9 @@ const ClassicMap = memo(function ClassicMap({
   return (
     <>
       <primitive object={scene} />
+      {track.isBlossomCircuit && trackCurve && (
+        <SakuraPetalsEffect curve={trackCurve} />
+      )}
       <RigidBody
         type="fixed"
         colliders={false}
@@ -1464,7 +1818,9 @@ function SeatedDriver({
 }
 
 interface HeroDriveVehicleProps {
+  track: TrackConfig
   vehicleId: VehicleId
+  playerPaintHex?: string | null
   selectedMode: GameModeId
   started: boolean
   raceSessionId: number
@@ -1491,7 +1847,9 @@ interface HeroDriveVehicleProps {
 }
 
 function HeroDriveVehicle({
+  track,
   vehicleId,
+  playerPaintHex = null,
   selectedMode,
   started,
   raceSessionId,
@@ -1520,7 +1878,15 @@ function HeroDriveVehicle({
   const { scene } = useGLTF(vehicle.modelUrl)
 
   const { damageRig, lightsRig, displayScene, groundOffsetY, parts, hulls, cockpitAnchor } = useMemo(() => {
-    const rig = prepareDamageableCar(scene)
+    const rig = prepareDamageableCar(
+      scene,
+      playerPaintHex
+        ? {
+            primaryMat: vehicle.paintMaterial,
+            primaryHex: playerPaintHex,
+          }
+        : undefined,
+    )
     const clonedRoot = rig.rootScene
     const lights = buildVehicleLightsRig(clonedRoot, rig.clonedMaterials)
 
@@ -1582,7 +1948,7 @@ function HeroDriveVehicle({
       hulls: getVehicleGeometryHulls(scene),
       cockpitAnchor: new Vector3(swLocal.x, eyeY, swLocal.z - 0.18),
     }
-  }, [scene, vehicle])
+  }, [scene, vehicle, playerPaintHex])
 
   useEffect(() => {
     return () => {
@@ -1596,11 +1962,18 @@ function HeroDriveVehicle({
   const autoColliderRef = useRef<RapierRigidBody>(null)
   const autoCarRef = useRef<Object3D>(null)
   const suspensionGroupRef = useRef<Object3D>(null)
-  const poseRef = useRef({ x: -130, y: 0.1 + groundOffsetY, z: 150, yaw: Math.PI / 2 })
+  const poseRef = useRef({
+    x: track.spawnFallback[0],
+    y: track.spawnFallback[1] + groundOffsetY,
+    z: track.spawnFallback[2],
+    yaw: Math.PI / 2,
+  })
   const smoothYawRef = useRef<number | null>(null)
   const camYawRef = useRef(Math.PI / 2)
   const driftBlendRef = useRef(0)
-  const smoothChasePivotRef = useRef(new Vector3(-130, 0.1, 150))
+  const smoothChasePivotRef = useRef(
+    new Vector3(track.spawnFallback[0], track.spawnFallback[1], track.spawnFallback[2]),
+  )
   const autoDriftSlipRef = useRef(0)
   const steerAngleRef = useRef(0)
   const wheelVisualSteerRef = useRef(0)
@@ -1721,7 +2094,8 @@ function HeroDriveVehicle({
       const curve = trackCurveRef.current
       if (selectedMode === 'race' && curve) {
         // Line player up at staggered P5 grid slot behind the 4 bots & Start/Finish line
-        const gridT = 0.976
+        const gridSlots = getGridProgressSlots(curve.getLength(), track)
+        const gridT = gridSlots.player
         const gridPt = curve.getPointAt(gridT)
         const gridTan = curve.getTangentAt(gridT).normalize()
         const gridLeft = new Vector3().crossVectors(WORLD_UP, gridTan).normalize()
@@ -1734,7 +2108,7 @@ function HeroDriveVehicle({
           z: gridPt.z,
           yaw: gridYaw,
         }
-        const initProgress = wrappedProgressOffset(gridT, START_LINE_T)
+        const initProgress = wrappedProgressOffset(gridT, track.startLineT)
         splineProgressRef.current = gridT
         playerRaceProgressRef.current = initProgress
         headingRef.current = gridYaw
@@ -1915,9 +2289,12 @@ function HeroDriveVehicle({
       if (!carObj) return
 
       const curveLen = trackCurve.getLength()
-      const t = splineProgressRef.current
-      trackCurve.getTangentAt(t % 1, scratchTangent).normalize()
-      trackCurve.getTangentAt((t + 0.016) % 1, scratchNextTangent).normalize()
+      const t = trackCurve.closed
+        ? splineProgressRef.current % 1
+        : Math.max(0, Math.min(0.97, splineProgressRef.current))
+      const tLook = trackCurve.closed ? (t + 0.016) % 1 : Math.min(0.995, t + 0.016)
+      trackCurve.getTangentAt(t, scratchTangent).normalize()
+      trackCurve.getTangentAt(tLook, scratchNextTangent).normalize()
 
       const turnCross =
         scratchTangent.x * scratchNextTangent.z - scratchTangent.z * scratchNextTangent.x
@@ -1928,7 +2305,12 @@ function HeroDriveVehicle({
         (targetSpeed - currentSpeedRef.current) * (1 - Math.exp(-4 * dt))
       const accel = (currentSpeedRef.current - prevSpeed) / Math.max(dt, 0.001)
 
-      const nextT = (t + (currentSpeedRef.current * dt) / curveLen) % 1
+      const rawNextT = t + (currentSpeedRef.current * dt) / curveLen
+      const nextT = trackCurve.closed
+        ? rawNextT % 1
+        : rawNextT >= 0.96
+          ? 0.02
+          : rawNextT
       splineProgressRef.current = nextT
 
       trackCurve.getPointAt(nextT, scratchPos)
@@ -2270,19 +2652,17 @@ function HeroDriveVehicle({
       const handlingNorm = dynamics.handlingNorm
       const speedNorm = Math.min(1, Math.abs(forwardSpeed) / 5.5)
       const maxSteerRad =
-        dynamics.maxSteerRad / (1 + Math.pow(Math.abs(forwardSpeed) / 54, 1.25))
+        dynamics.maxSteerRad / (1 + Math.pow(Math.abs(forwardSpeed) / 72, 1.15))
       const steerRate =
         Math.abs(steerInput) > 0.05
-          ? dynamics.steerResponseRate - Math.min(2.2, Math.abs(forwardSpeed) / 24)
+          ? dynamics.steerResponseRate - Math.min(1.6, Math.abs(forwardSpeed) / 34)
           : dynamics.steerReturnRate
       steerAngleRef.current +=
         (steerInput * maxSteerRad - steerAngleRef.current) * (1 - Math.exp(-steerRate * dt))
       const steerRatio = Math.max(-1, Math.min(1, steerAngleRef.current / Math.max(0.01, maxSteerRad)))
 
-      const cornerLoad = Math.max(0, (Math.abs(steerRatio) * Math.abs(forwardSpeed) - 18) / 14)
-      const slipLoad = Math.max(0, (Math.abs(leftSpeed) - 2.0) / 4.8)
-      const targetDriftBlend = handbrake ? 1 : Math.min(1, Math.max(cornerLoad, slipLoad))
-      driftBlendRef.current += (targetDriftBlend - driftBlendRef.current) * (1 - Math.exp(-5.5 * dt))
+      const targetDriftBlend = handbrake ? 1 : 0
+      driftBlendRef.current += (targetDriftBlend - driftBlendRef.current) * (1 - Math.exp(-8.5 * dt))
       const driftBlend = driftBlendRef.current
 
       // Multi-band torque curve + calibrated quadratic aero drag equilibrium per vehicle tier
@@ -2513,12 +2893,12 @@ function HeroDriveVehicle({
             nextVy = Math.min(climbVy + Math.max(-3, settleCorrection), climbVy + 0.6)
             rampPitchRef.current += (-slopeAngle - rampPitchRef.current) * (1 - Math.exp(-16 * dt))
           } else {
-            // Flat asphalt & subtle intersection seams: hold cleanly and ride up minor steps without snagging
+            // Flat asphalt & subtle intersection seams: hold cleanly and seat tires flush on road
             rampPitchRef.current += (0 - rampPitchRef.current) * (1 - Math.exp(-16 * dt))
             nextVy =
               sinkDepth > 0.002
                 ? Math.min(4.5, sinkDepth * 18)
-                : heightAboveGround > 0.08
+                : heightAboveGround > 0.005
                   ? Math.max(-8, (targetCenterY - curT.y) * 14)
                   : Math.min(0, rbVel.y)
           }
@@ -2646,9 +3026,13 @@ function HeroDriveVehicle({
       }
       const curCurveT = bestIdx / (samples.length - 1)
       let dCurveT = curCurveT - tracker.lastCurveT
-      if (dCurveT > 0.5) dCurveT -= 1
-      if (dCurveT < -0.5) dCurveT += 1
-      tracker.cumulativeProgress += dCurveT
+      if (!track.isPointToPoint) {
+        if (dCurveT > 0.5) dCurveT -= 1
+        if (dCurveT < -0.5) dCurveT += 1
+      }
+      tracker.cumulativeProgress = track.isPointToPoint
+        ? (curCurveT - track.startLineT) / Math.max(0.1, 0.985 - track.startLineT)
+        : tracker.cumulativeProgress + dCurveT
       tracker.lastCurveT = curCurveT
 
       const raceElapsedNow = Math.max(
@@ -2657,25 +3041,35 @@ function HeroDriveVehicle({
       )
 
       if (selectedMode === 'race') {
-        const computedLap = Math.min(
-          RACE_TOTAL_LAPS,
-          Math.max(1, Math.floor(Math.max(0, tracker.cumulativeProgress)) + 1),
-        )
-        if (computedLap > tracker.lap && !tracker.raceFinished) {
-          tracker.lap = computedLap
-          tracker.bannerText =
-            tracker.lap === RACE_TOTAL_LAPS ? 'FINAL LAP!' : `LAP ${tracker.lap}!`
-          tracker.bannerTimer = 1.5
-          tracker.bannerSeq += 1
-          racingAudio.playLapChime(false)
+        if (track.isPointToPoint) {
+          tracker.lap = 1
+          if (!tracker.raceFinished && curCurveT >= 0.985) {
+            tracker.raceFinished = true
+            tracker.finishTimeSec = raceElapsedNow
+            tracker.score += 500
+            racingAudio.playLapChime(true)
+          }
+        } else {
+          const computedLap = Math.min(
+            RACE_TOTAL_LAPS,
+            Math.max(1, Math.floor(Math.max(0, tracker.cumulativeProgress)) + 1),
+          )
+          if (computedLap > tracker.lap && !tracker.raceFinished) {
+            tracker.lap = computedLap
+            tracker.bannerText =
+              tracker.lap === RACE_TOTAL_LAPS ? 'FINAL LAP!' : `LAP ${tracker.lap}!`
+            tracker.bannerTimer = 1.5
+            tracker.bannerSeq += 1
+            racingAudio.playLapChime(false)
+          }
+          if (!tracker.raceFinished && tracker.cumulativeProgress >= RACE_TOTAL_LAPS) {
+            tracker.raceFinished = true
+            tracker.finishTimeSec = raceElapsedNow
+            tracker.score += 500
+            racingAudio.playLapChime(true)
+          }
         }
-        if (!tracker.raceFinished && tracker.cumulativeProgress >= RACE_TOTAL_LAPS) {
-          tracker.raceFinished = true
-          tracker.finishTimeSec = raceElapsedNow
-          tracker.score += 500
-          racingAudio.playLapChime(true)
-        }
-      } else if (tracker.lastCurveT < 0.18 && dCurveT < -0.5) {
+      } else if (!track.isPointToPoint && tracker.lastCurveT < 0.18 && dCurveT < -0.5) {
         tracker.lap += 1
       }
 
@@ -2808,12 +3202,9 @@ function HeroDriveVehicle({
         ? 0
         : Math.min(1, Math.max(0, (Math.abs(newLeftSpeed) - 2.3) / 8.5))
 
-      const counterSteer = Math.max(
-        -0.52,
-        Math.min(0.52, steerAngleRef.current * 0.72 + slipAngle * 0.7),
-      )
+      // Rotate front tires directly with steering angle (realistic front-wheel steering)
       wheelVisualSteerRef.current +=
-        (counterSteer - wheelVisualSteerRef.current) * (1 - Math.exp(-12 * dt))
+        (steerAngleRef.current - wheelVisualSteerRef.current) * (1 - Math.exp(-16 * dt))
 
       const nextKmh = Math.round(Math.hypot(vx, vz) * 3.6)
       const reportedDrift = driftDeg >= 6 && nextKmh >= 18 ? driftDeg : 0
@@ -2858,13 +3249,12 @@ function HeroDriveVehicle({
         })
       }
 
-      // Body roll (leaning outside corner) + throttle squat / brake dive pitch
-      const lateralG = yawRate * Math.min(25, Math.abs(newFwdSpeed)) * 0.0026
-      targetRoll = Math.max(-0.095, Math.min(0.095, lateralG))
+      // Keep chassis flat during turns (no exaggerated body bend); subtle throttle/brake pitch only
+      targetRoll = 0
       targetPitch = nitroStep.active
-        ? -0.052
+        ? -0.028
         : accelInput > 0
-          ? -0.032
+          ? -0.018
           : accelInput < 0
             ? 0.044
             : 0
@@ -2995,8 +3385,9 @@ function HeroDriveVehicle({
       if (selectedMode === 'race' && countdownNum > 0) {
         // Panoramic grid flyby showcasing all 5 lined-up racers during 1 - 2 - 3 countdown
         const p = Math.min(1, tracker.elapsed / RACE_COUNTDOWN_TOTAL_SEC)
-        const gridMidPt = trackCurve.getPointAt(0.986)
-        const gridTan = trackCurve.getTangentAt(0.986).normalize()
+        const camGridT = getGridProgressSlots(trackCurve.getLength(), track).camMid
+        const gridMidPt = trackCurve.getPointAt(camGridT)
+        const gridTan = trackCurve.getTangentAt(camGridT).normalize()
         const gridSide = scratchRight.crossVectors(WORLD_UP, gridTan).normalize()
 
         const desiredCamX = scratchPos.x - newFwdX * 7.1
@@ -3161,7 +3552,7 @@ function HeroDriveVehicle({
     bodyPitchRef.current += (targetPitch - bodyPitchRef.current) * (1 - Math.exp(-9 * dt))
 
     if (suspensionGroupRef.current) {
-      suspensionGroupRef.current.position.y = visualSinkRef.current
+      suspensionGroupRef.current.position.y = visualSinkRef.current - 0.022
       suspensionGroupRef.current.rotation.order = 'YXZ'
       suspensionGroupRef.current.rotation.y = 0
       suspensionGroupRef.current.rotation.z = bodyRollRef.current + curbRollRef.current
@@ -3215,10 +3606,12 @@ function HeroDriveVehicle({
     sunTarget.position.set(snapX, 0, snapZ)
     sunTarget.updateMatrixWorld()
     if (sunLightRef.current) {
+      const sunOffset =
+        track.isTunnelCircuit || track.isBlossomCircuit ? DAY_SUN_OFFSET : DUSK_SUN_OFFSET
       sunLightRef.current.position.set(
-        snapX + DUSK_SUN_OFFSET[0],
-        DUSK_SUN_OFFSET[1],
-        snapZ + DUSK_SUN_OFFSET[2],
+        snapX + sunOffset[0],
+        sunOffset[1],
+        snapZ + sunOffset[2],
       )
     }
   })
@@ -3538,6 +3931,7 @@ interface TrafficCarSpec {
 }
 
 interface TrafficCarProps extends TrafficCarSpec {
+  startLineT: number
   slotIndex: number
   trackCurveRef: React.RefObject<CatmullRomCurve3 | null>
   trafficStatesRef: React.RefObject<TrafficRuntimeState[]>
@@ -3559,6 +3953,7 @@ function TrafficCar({
   weaveAmp = 0,
   isRaceBot = false,
   raceProfile,
+  startLineT,
   slotIndex,
   trackCurveRef,
   trafficStatesRef,
@@ -3576,7 +3971,7 @@ function TrafficCar({
   const tiltGroupRef = useRef<Object3D>(null)
   const progressRef = useRef(initialProgress)
   const cumulativeProgressRef = useRef(
-    direction === 1 ? wrappedProgressOffset(initialProgress, START_LINE_T) : 0,
+    direction === 1 ? wrappedProgressOffset(initialProgress, startLineT) : 0,
   )
   const lapRef = useRef(1)
   const finishedRef = useRef(false)
@@ -3699,18 +4094,95 @@ function TrafficCar({
 
     const dt = Math.min(0.05, rawDelta)
     const paused = racePausedRef.current
-    if (!paused) {
-      raceClockRef.current += dt
+    if (paused) {
+      raceClockRef.current = 0
+      currentSpeedRef.current = 0
+      progressRef.current = initialProgress
+      aiLaneOffsetRef.current = lateralOffset
+      hitLateralOffsetRef.current = 0
+      hitLateralVelRef.current = 0
+      hitYawOffsetRef.current = 0
+      hitSpeedBoostRef.current = 0
+      smoothYawRef.current = null
+      botNitroTailRef.current.active = false
+      botNitroTailRef.current.strength = 0
+
+      curve.getPointAt(initialProgress, scratchPos)
+      curve.getTangentAt(initialProgress, scratchTangent).normalize()
+      scratchRight.crossVectors(WORLD_UP, scratchTangent).normalize()
+      scratchPos.addScaledVector(scratchRight, lateralOffset)
+
+      const gridYaw = Math.atan2(scratchTangent.x * direction, scratchTangent.z * direction)
+      const fwdX = Math.sin(gridYaw)
+      const fwdZ = Math.cos(gridYaw)
+      const leftXBot = Math.cos(gridYaw)
+      const leftZBot = -Math.sin(gridYaw)
+      const botGround = sampleVehicleGroundSurface(
+        world,
+        rapier,
+        rb,
+        scratchPos.x,
+        scratchPos.z,
+        botYRef.current,
+        fwdX,
+        fwdZ,
+        leftXBot,
+        leftZBot,
+      )
+      const supportY = botGround.hasHit ? botGround.physicsSupportY : scratchPos.y
+      botYRef.current = supportY
+      botVyRef.current = 0
+
+      scratchEuler.set(0, gridYaw, 0)
+      scratchQuat.setFromEuler(scratchEuler)
+      rb.setTranslation(
+        { x: scratchPos.x, y: supportY + groundOffsetY, z: scratchPos.z },
+        true,
+      )
+      rb.setRotation(
+        { x: scratchQuat.x, y: scratchQuat.y, z: scratchQuat.z, w: scratchQuat.w },
+        true,
+      )
+      if (visualGroupRef.current) {
+        visualGroupRef.current.position.set(
+          scratchPos.x,
+          supportY + groundOffsetY - 0.022,
+          scratchPos.z,
+        )
+        visualGroupRef.current.quaternion.copy(scratchQuat)
+      }
+      if (!botBrakeRef.current) {
+        botBrakeRef.current = true
+        updateVehicleLightsMaterials(botLightsRig, { braking: true, reversing: false })
+      }
+      trafficStatesRef.current[slotIndex] = {
+        id,
+        name,
+        colorHex: paintColor,
+        x: scratchPos.x,
+        z: scratchPos.z,
+        latOffset: lateralOffset,
+        lap: lapRef.current,
+        totalProgress: cumulativeProgressRef.current,
+        finished: finishedRef.current,
+        finishTimeSec: finishTimeRef.current,
+        cooldown: trafficStatesRef.current[slotIndex]?.cooldown ?? 0,
+        oncoming: direction < 0,
+      }
+      return
     }
+    raceClockRef.current += dt
     const prevT = progressRef.current
     const curveLen = Math.max(100, curve.getLength())
 
     // Compute true path curvature (rad/m) ahead for physical centripetal cornering limits
     const dsStep = 0.014
     const dsLook = 0.032
-    curve.getTangentAt(prevT, scratchTangent).normalize()
-    curve.getTangentAt((prevT + direction * dsStep + 1) % 1, scratchNextTangent).normalize()
-    curve.getTangentAt((prevT + direction * dsLook + 1) % 1, scratchLookTangent).normalize()
+    const sampleT = (tVal: number) =>
+      curve.closed ? ((tVal % 1) + 1) % 1 : Math.max(0, Math.min(0.998, tVal))
+    curve.getTangentAt(sampleT(prevT), scratchTangent).normalize()
+    curve.getTangentAt(sampleT(prevT + direction * dsStep), scratchNextTangent).normalize()
+    curve.getTangentAt(sampleT(prevT + direction * dsLook), scratchLookTangent).normalize()
 
     const turnCross =
       (scratchTangent.x * scratchNextTangent.z - scratchTangent.z * scratchNextTangent.x) *
@@ -3789,7 +4261,9 @@ function TrafficCar({
 
     const baseStraight = raceProfile ? raceProfile.straightSpeedMs : speed
     const desiredCruisingSpeed = finishedRef.current
-      ? 24
+      ? !curve.closed && prevT >= 0.992
+        ? 0
+        : 24
       : Math.max(
           15,
           Math.min(
@@ -3801,6 +4275,7 @@ function TrafficCar({
     const targetBotSpeed = paused ? 0 : desiredCruisingSpeed
     const prevBotSpeed = currentSpeedRef.current
     if (paused) {
+      raceClockRef.current = 0
       currentSpeedRef.current = 0
     } else if (targetBotSpeed >= prevBotSpeed) {
       const ratio = prevBotSpeed / Math.max(1, baseStraight)
@@ -3819,18 +4294,30 @@ function TrafficCar({
     }
     const accel = (currentSpeedRef.current - prevBotSpeed) / Math.max(dt, 0.001)
 
-    const nextT = (prevT + (direction * currentSpeedRef.current * dt) / curveLen + 1) % 1
+    const rawNextT = prevT + (direction * currentSpeedRef.current * dt) / curveLen
+    const nextT = curve.closed
+      ? ((rawNextT % 1) + 1) % 1
+      : Math.max(0, Math.min(0.996, rawNextT))
     progressRef.current = nextT
 
     if (direction === 1) {
-      cumulativeProgressRef.current += wrappedProgressOffset(nextT, prevT)
-      lapRef.current = Math.min(
-        RACE_TOTAL_LAPS,
-        Math.max(1, Math.floor(Math.max(0, cumulativeProgressRef.current)) + 1),
-      )
-      if (isRaceBot && !finishedRef.current && cumulativeProgressRef.current >= RACE_TOTAL_LAPS) {
-        finishedRef.current = true
-        finishTimeRef.current = raceClockRef.current
+      if (!curve.closed) {
+        cumulativeProgressRef.current = (nextT - startLineT) / Math.max(0.1, 0.985 - startLineT)
+        lapRef.current = 1
+        if (isRaceBot && !finishedRef.current && nextT >= 0.985) {
+          finishedRef.current = true
+          finishTimeRef.current = raceClockRef.current
+        }
+      } else {
+        cumulativeProgressRef.current += wrappedProgressOffset(nextT, prevT)
+        lapRef.current = Math.min(
+          RACE_TOTAL_LAPS,
+          Math.max(1, Math.floor(Math.max(0, cumulativeProgressRef.current)) + 1),
+        )
+        if (isRaceBot && !finishedRef.current && cumulativeProgressRef.current >= RACE_TOTAL_LAPS) {
+          finishedRef.current = true
+          finishTimeRef.current = raceClockRef.current
+        }
       }
     }
 
@@ -3838,27 +4325,44 @@ function TrafficCar({
     curve.getTangentAt(nextT, scratchTangent).normalize()
     scratchRight.crossVectors(WORLD_UP, scratchTangent).normalize()
 
+    const launchRamp = Math.max(0, Math.min(1, (raceClockRef.current - 3.5) / 2.5))
     const weave =
       weaveAmp > 0 && !paused
-        ? Math.sin(state.clock.elapsedTime * 0.55 + slotIndex * 2.1) * weaveAmp
+        ? Math.sin(state.clock.elapsedTime * 0.55 + slotIndex * 2.1) * weaveAmp * launchRamp
         : 0
     let targetLane = lateralOffset + weave
 
-    if (isRaceBot && !paused) {
+    if (isRaceBot && !paused && raceClockRef.current > 4.5) {
       const allBots = trafficStatesRef.current
+      const closeAheadT = 12 / curveLen
+      const minClearT = 0.8 / curveLen
+      const sideClearT = 10 / curveLen
       for (let i = 0; i < allBots.length; i++) {
         const other = allBots[i]
         if (!other || other.id === id || other.oncoming) continue
         const aheadProg = other.totalProgress - cumulativeProgressRef.current
-        if (aheadProg > 0.002 && aheadProg < 0.036 && Math.abs(other.latOffset - targetLane) < 2.3) {
-          targetLane = other.latOffset >= 0 ? -2.7 : 2.7
+        if (aheadProg > minClearT && aheadProg < closeAheadT && Math.abs(other.latOffset - targetLane) < 2.2) {
+          const candidateLane = other.latOffset >= 0 ? -2.7 : 2.7
+          const laneBlocked = allBots.some(
+            (b) =>
+              b &&
+              b.id !== id &&
+              !b.oncoming &&
+              Math.abs(b.totalProgress - cumulativeProgressRef.current) < sideClearT &&
+              Math.abs(b.latOffset - candidateLane) < 2.2,
+          )
+          if (!laneBlocked) {
+            targetLane = candidateLane
+          }
           break
         }
       }
       targetLane = Math.max(-3.6, Math.min(3.6, targetLane))
       aiLaneOffsetRef.current += (targetLane - aiLaneOffsetRef.current) * (1 - Math.exp(-2.8 * dt))
+    } else if (!isRaceBot && !paused) {
+      aiLaneOffsetRef.current += (targetLane - aiLaneOffsetRef.current) * (1 - Math.exp(-2.8 * dt))
     } else {
-      aiLaneOffsetRef.current = targetLane
+      aiLaneOffsetRef.current = lateralOffset
     }
 
     scratchPos.addScaledVector(
@@ -3931,7 +4435,11 @@ function TrafficCar({
     })
 
     if (visualGroupRef.current) {
-      visualGroupRef.current.position.set(scratchPos.x, botYRef.current + groundOffsetY, scratchPos.z)
+      visualGroupRef.current.position.set(
+        scratchPos.x,
+        botYRef.current + groundOffsetY - 0.022,
+        scratchPos.z,
+      )
       visualGroupRef.current.quaternion.copy(scratchQuat)
     }
 
@@ -3945,9 +4453,8 @@ function TrafficCar({
     bumpWobbleRef.current = Math.max(0, bumpWobbleRef.current - dt * 2.4)
     const wobbleRoll =
       Math.sin(state.clock.elapsedTime * 22) * bumpWobbleRef.current * 0.12
-    const targetRoll =
-      Math.max(-0.08, Math.min(0.08, -turnCross * 0.22)) + wobbleRoll
-    const targetPitch = Math.max(-0.035, Math.min(0.04, -accel * 0.0025))
+    const targetRoll = wobbleRoll
+    const targetPitch = Math.max(-0.022, Math.min(0.025, -accel * 0.0018))
 
     const botBraking = paused || accel < -1.8
     if (botBraking !== botBrakeRef.current) {
@@ -4096,6 +4603,7 @@ function TrafficCar({
 }
 
 interface ModeTrafficVehiclesProps {
+  track: TrackConfig
   mode: GameModeId
   playerVehicleId: VehicleId
   raceSessionId: number
@@ -4107,6 +4615,7 @@ interface ModeTrafficVehiclesProps {
 }
 
 function ModeTrafficVehicles({
+  track,
   mode,
   playerVehicleId,
   raceSessionId,
@@ -4140,11 +4649,15 @@ function ModeTrafficVehicles({
           b.stats.speed * 0.72 + b.stats.handling * 0.28 - (a.stats.speed * 0.72 + a.stats.handling * 0.28),
       )
       const botProfiles = buildRaceBotProfiles(playerVehicle, selectedBots)
+      const slots = getGridProgressSlots(
+        trackCurveRef.current?.getLength() ?? track.lengthKm * 1000,
+        track,
+      )
       const raceGrid = [
-        { progress: 0.996, lane: -2.4 }, // P1 Pole
-        { progress: 0.991, lane: 2.4 },  // P2
-        { progress: 0.986, lane: -2.4 }, // P3
-        { progress: 0.981, lane: 2.4 },  // P4
+        { progress: slots.p1, lane: -2.4 }, // P1 Pole
+        { progress: slots.p2, lane: 2.4 },  // P2
+        { progress: slots.p3, lane: -2.4 }, // P3
+        { progress: slots.p4, lane: 2.4 },  // P4
       ]
       return raceGrid.map((slot, idx) => {
         const botCfg = selectedBots[idx % selectedBots.length]
@@ -4210,7 +4723,7 @@ function ModeTrafficVehicles({
         direction: oncoming ? -1 : 1,
       }
     })
-  }, [mode, playerVehicleId, raceSessionId, playerStartProgressRef])
+  }, [mode, playerVehicleId, raceSessionId, playerStartProgressRef, track, trackCurveRef])
 
   useEffect(() => {
     trafficStatesRef.current = new Array(specs.length)
@@ -4225,6 +4738,7 @@ function ModeTrafficVehicles({
         <TrafficCar
           key={spec.id}
           {...spec}
+          startLineT={track.startLineT}
           slotIndex={idx}
           trackCurveRef={trackCurveRef}
           trafficStatesRef={trafficStatesRef}
@@ -4236,8 +4750,100 @@ function ModeTrafficVehicles({
   )
 }
 
+const TUNNEL_BOXES = [
+  { minX: -100.97, maxX: 119.03, z: 150 },
+  { minX: -130.97, maxX: 49.03, z: 30 },
+  { minX: -129.03, maxX: 110.97, z: -30 },
+  { minX: -80.97, maxX: 69.03, z: -90 },
+] as const
+
+const DAY_FOG_COLOR = new Color('#cde3f7')
+const TUNNEL_FOG_COLOR = new Color('#0d121c')
+
+/**
+ * Smoothly shifts world ambient, hemisphere, sunlight, IBL environment, fog,
+ * and overhead ceiling/LED point lights when driving through T01–T04 so
+ * tunnels feel realistically shaded and atmospheric compared to daylight outdoors.
+ */
+function TunnelAtmosphereController({
+  enabled,
+  ambientRef,
+  hemiRef,
+  sunRef,
+  fogRef,
+  warmLightRef,
+  blueLightRef,
+}: {
+  enabled: boolean
+  ambientRef: React.RefObject<AmbientLight | null>
+  hemiRef: React.RefObject<HemisphereLight | null>
+  sunRef: React.RefObject<Object3D | null>
+  fogRef: React.RefObject<Fog | null>
+  warmLightRef: React.RefObject<PointLight | null>
+  blueLightRef: React.RefObject<PointLight | null>
+}) {
+  const factorRef = useRef(0)
+  const activeTunnelZRef = useRef(150)
+
+  useFrame((state, rawDelta) => {
+    if (!enabled) return
+    const dt = Math.min(0.05, rawDelta)
+    const cx = state.camera.position.x
+    const cz = state.camera.position.z
+
+    let target = 0
+    for (const tb of TUNNEL_BOXES) {
+      if (Math.abs(cz - tb.z) < 11.2 && cx >= tb.minX - 6 && cx <= tb.maxX + 6) {
+        const edgeDist = Math.min(cx - (tb.minX - 6), tb.maxX + 6 - cx)
+        const f = Math.max(0, Math.min(1, edgeDist / 12))
+        if (f > target) {
+          target = f
+          activeTunnelZRef.current = tb.z
+        }
+      }
+    }
+
+    const alpha = 1 - Math.exp(-8.5 * dt)
+    const f = factorRef.current + (target - factorRef.current) * alpha
+    factorRef.current = f
+
+    if (ambientRef.current) {
+      ambientRef.current.intensity = 0.36 + (0.1 - 0.36) * f
+    }
+    if (hemiRef.current) {
+      hemiRef.current.intensity = 0.48 + (0.12 - 0.48) * f
+    }
+    if (sunRef.current && 'intensity' in sunRef.current) {
+      ;(sunRef.current as unknown as { intensity: number }).intensity = 1.55 + (0.18 - 1.55) * f
+    }
+    state.scene.environmentIntensity = 0.55 + (0.18 - 0.55) * f
+
+    if (fogRef.current) {
+      fogRef.current.color.lerpColors(DAY_FOG_COLOR, TUNNEL_FOG_COLOR, f)
+      fogRef.current.near = 240 + (45 - 240) * f
+      fogRef.current.far = 700 + (260 - 700) * f
+    }
+
+    const tz = activeTunnelZRef.current
+    if (warmLightRef.current) {
+      warmLightRef.current.position.set(cx, 6.1, tz)
+      // Subtle fixture-passing rhythm along ceiling lights spaced every ~20m
+      const pulse = 0.72 + 0.28 * Math.cos(cx * 0.314)
+      warmLightRef.current.intensity = f * 34 * pulse
+    }
+    if (blueLightRef.current) {
+      blueLightRef.current.position.set(cx, 2.2, tz)
+      blueLightRef.current.intensity = f * 18
+    }
+  })
+
+  return null
+}
+
 export interface GameSceneProps {
+  trackId: TrackId
   vehicleId: VehicleId
+  playerPaintHex?: string | null
   selectedMode: GameModeId
   started: boolean
   raceSessionId: number
@@ -4250,7 +4856,9 @@ export interface GameSceneProps {
 }
 
 export const GameScene = memo(function GameScene({
+  trackId,
   vehicleId,
+  playerPaintHex = null,
   selectedMode,
   started,
   raceSessionId,
@@ -4261,21 +4869,37 @@ export const GameScene = memo(function GameScene({
   onTelemetryChange,
   onModeHudChange,
 }: GameSceneProps) {
+  const track = TRACK_BY_ID[trackId] ?? TRACK_BY_ID[DEFAULT_TRACK_ID]
   const trackCurveRef = useRef<CatmullRomCurve3 | null>(null)
   const sunLightRef = useRef<Object3D>(null)
+  const ambientLightRef = useRef<AmbientLight>(null)
+  const hemiLightRef = useRef<HemisphereLight>(null)
+  const fogRef = useRef<Fog>(null)
+  const tunnelWarmLightRef = useRef<PointLight>(null)
+  const tunnelBlueLightRef = useRef<PointLight>(null)
   const playerSplineRef = useRef(0.02)
   const playerRaceProgressRef = useRef(0)
   const trafficStatesRef = useRef<TrafficRuntimeState[]>([])
   const racePausedRef = useRef(false)
+  const lastSyncedRaceSessionRef = useRef(-1)
+  if (started && selectedMode === 'race' && lastSyncedRaceSessionRef.current !== raceSessionId) {
+    lastSyncedRaceSessionRef.current = raceSessionId
+    racePausedRef.current = true
+  }
   const sparkQueueRef = useRef<SparkBurstRequest[]>([])
   const pendingPoleSmashRef = useRef<
     Array<{ kind: StreetPoleKind; pos: [number, number, number]; speed: number }>
   >([])
   const [roadSignContext, setRoadSignContext] = useState<RoadSignPlacementContext | null>(null)
+  const [obstacleCurve, setObstacleCurve] = useState<CatmullRomCurve3 | null>(null)
   const [streetPoles, setStreetPoles] = useState<StreetPoleSpawn[]>([])
   const [boostPads, setBoostPads] = useState<BoostPadConfig[]>([])
   const [propResetVersion, setPropResetVersion] = useState(0)
-  const playerWorldPosRef = useRef({ x: -130, y: 0.1, z: 150 })
+  const playerWorldPosRef = useRef({
+    x: track.spawnFallback[0],
+    y: track.spawnFallback[1],
+    z: track.spawnFallback[2],
+  })
   const pendingBoostPadQueueRef = useRef<BoostPadConfig[]>([])
   const driftEmitRef = useRef<DriftEmitState>({
     active: false,
@@ -4303,13 +4927,14 @@ export const GameScene = memo(function GameScene({
 
   const sunTarget = useMemo(() => {
     const obj = new Object3D()
-    obj.position.set(-130, 0, 153)
+    obj.position.set(track.spawnFallback[0], 0, track.spawnFallback[2] + 3)
     return obj
-  }, [])
+  }, [track.spawnFallback])
 
   const handleCurveReady = useMemo(
     () => (curve: CatmullRomCurve3) => {
       trackCurveRef.current = curve
+      setObstacleCurve(curve)
     },
     [],
   )
@@ -4350,22 +4975,70 @@ export const GameScene = memo(function GameScene({
     [],
   )
 
+  const isDayMap = Boolean(track.isTunnelCircuit || track.isBlossomCircuit)
+
   return (
     <>
-      <color attach="background" args={['#432c52']} />
-      <fog attach="fog" args={['#432c52', 175, 480]} />
+      {!isDayMap && <color attach="background" args={[track.skyTheme.bg]} />}
+      <fog
+        ref={fogRef}
+        attach="fog"
+        args={[track.skyTheme.fog, track.skyTheme.fogNear, track.skyTheme.fogFar]}
+      />
 
-      <RealisticSky sunDirection={DUSK_SUN_OFFSET} />
+      {!isDayMap && <RealisticSky sunDirection={DUSK_SUN_OFFSET} mode="dusk" />}
 
-      <ambientLight intensity={0.42} />
-      <hemisphereLight args={['#b8a5e8', '#151221', 0.64]} />
+      <ambientLight ref={ambientLightRef} intensity={isDayMap ? 0.4 : 0.42} />
+      <hemisphereLight
+        ref={hemiLightRef}
+        args={
+          isDayMap
+            ? ['#dceeff', '#4f6b3c', 0.52]
+            : ['#b8a5e8', '#151221', 0.64]
+        }
+      />
+      {track.isTunnelCircuit && (
+        <>
+          <pointLight
+            ref={tunnelWarmLightRef}
+            color="#ffe2b5"
+            intensity={0}
+            distance={52}
+            decay={1.5}
+          />
+          <pointLight
+            ref={tunnelBlueLightRef}
+            color="#38bdf8"
+            intensity={0}
+            distance={42}
+            decay={1.6}
+          />
+        </>
+      )}
+      <TunnelAtmosphereController
+        enabled={Boolean(track.isTunnelCircuit)}
+        ambientRef={ambientLightRef}
+        hemiRef={hemiLightRef}
+        sunRef={sunLightRef}
+        fogRef={fogRef}
+        warmLightRef={tunnelWarmLightRef}
+        blueLightRef={tunnelBlueLightRef}
+      />
       <primitive object={sunTarget} />
       <directionalLight
         ref={sunLightRef as React.RefObject<never>}
-        position={[-130 + DUSK_SUN_OFFSET[0], DUSK_SUN_OFFSET[1], 153 + DUSK_SUN_OFFSET[2]]}
+        position={
+          isDayMap
+            ? [
+                track.spawnFallback[0] + DAY_SUN_OFFSET[0],
+                DAY_SUN_OFFSET[1],
+                track.spawnFallback[2] + DAY_SUN_OFFSET[2],
+              ]
+            : [-130 + DUSK_SUN_OFFSET[0], DUSK_SUN_OFFSET[1], 153 + DUSK_SUN_OFFSET[2]]
+        }
         target={sunTarget}
-        color="#ffe2c4"
-        intensity={2.25}
+        color={isDayMap ? '#fff6e5' : '#ffe2c4'}
+        intensity={isDayMap ? 1.65 : 2.25}
         castShadow
         shadow-mapSize-width={2048}
         shadow-mapSize-height={2048}
@@ -4379,9 +5052,21 @@ export const GameScene = memo(function GameScene({
         shadow-normalBias={0.03}
       />
 
-      <SceneEnvironment background={false} environmentIntensity={1.08} />
+      {isDayMap ? (
+        <SceneEnvironment
+          hdriUrl={DAY_HDRI_URL}
+          background={true}
+          backgroundBlurriness={0}
+          backgroundIntensity={0.8}
+          environmentIntensity={0.58}
+        />
+      ) : (
+        <SceneEnvironment background={false} environmentIntensity={1.08} />
+      )}
 
       <ClassicMap
+        key={track.id}
+        track={track}
         onCurveReady={handleCurveReady}
         onRoadSignsReady={handleRoadSignsReady}
         onPolesReady={handlePolesReady}
@@ -4400,14 +5085,27 @@ export const GameScene = memo(function GameScene({
         onPoleHit={handlePoleHit}
       />
 
-      <TrackRoadSigns
-        context={roadSignContext}
-        resetVersion={propResetVersion}
-        onSignHit={handlePoleHit}
-      />
+      {track.hasRoadSigns && (
+        <TrackRoadSigns
+          context={roadSignContext}
+          resetVersion={propResetVersion}
+          onSignHit={handlePoleHit}
+        />
+      )}
+
+      {(track.isTunnelCircuit || track.isBlossomCircuit) && (
+        <TrackObstacles
+          track={track}
+          curve={obstacleCurve}
+          resetVersion={propResetVersion}
+          onObstacleHit={handlePoleHit}
+        />
+      )}
 
       <HeroDriveVehicle
+        track={track}
         vehicleId={vehicleId}
+        playerPaintHex={playerPaintHex}
         selectedMode={selectedMode}
         started={started}
         raceSessionId={raceSessionId}
@@ -4437,6 +5135,7 @@ export const GameScene = memo(function GameScene({
 
       {started && (
         <ModeTrafficVehicles
+          track={track}
           mode={selectedMode}
           playerVehicleId={vehicleId}
           raceSessionId={raceSessionId}

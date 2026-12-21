@@ -1,5 +1,6 @@
 import type { GameModeId } from '../components/MainMenu'
-import { VEHICLES, VEHICLE_BY_ID, type VehicleId } from '../data/vehicles'
+import { DEFAULT_TRACK_ID, TRACK_BY_ID, type TrackId } from '../data/tracks'
+import { PAINT_COLOR_PRICE, VEHICLES, VEHICLE_BY_ID, type VehicleId } from '../data/vehicles'
 import { SCORE_TO_CREDITS_RATE } from './comboSystem'
 
 const PROGRESSION_STORAGE_KEY = 'zig-race-progression-v1'
@@ -33,11 +34,14 @@ export interface PlayerProgression {
   credits: number
   unlockedVehicles: VehicleId[]
   equippedVehicleId: VehicleId
+  vehicleColors?: Partial<Record<VehicleId, string>>
+  unlockedVehicleColors?: Partial<Record<VehicleId, string[]>>
   bestRecords: {
     race: RaceBestRecord
     'wrong-side': EndlessBestRecord
     'traffic-rush': EndlessBestRecord
   }
+  trackRecords?: Partial<Record<TrackId, RaceBestRecord>>
 }
 
 export interface RunOutcomeSummary {
@@ -54,6 +58,52 @@ export interface RunOutcomeSummary {
   nearMisses: number
 }
 
+function createEmptyRaceRecord(): RaceBestRecord {
+  return {
+    bestTimeSec: null,
+    racesPlayed: 0,
+    wins: 0,
+    podiums: 0,
+    lastPosition: null,
+    bestScore: 0,
+    bestCombo: 1,
+  }
+}
+
+function normalizeRaceRecord(rawRace: Partial<RaceBestRecord> | undefined): RaceBestRecord {
+  const parsedWins =
+    typeof rawRace?.wins === 'number' && rawRace.wins >= 0 ? Math.round(rawRace.wins) : 0
+  const parsedRaces =
+    typeof rawRace?.racesPlayed === 'number' && rawRace.racesPlayed >= 0
+      ? Math.round(rawRace.racesPlayed)
+      : parsedWins
+  const parsedPodiums =
+    typeof rawRace?.podiums === 'number' && rawRace.podiums >= 0
+      ? Math.round(rawRace.podiums)
+      : parsedWins
+  return {
+    bestTimeSec:
+      typeof rawRace?.bestTimeSec === 'number' && rawRace.bestTimeSec > 0
+        ? rawRace.bestTimeSec
+        : null,
+    racesPlayed: Math.max(parsedWins, parsedRaces),
+    wins: parsedWins,
+    podiums: Math.max(parsedWins, Math.min(Math.max(parsedWins, parsedRaces), parsedPodiums)),
+    lastPosition:
+      typeof rawRace?.lastPosition === 'number' && rawRace.lastPosition >= 1
+        ? Math.round(rawRace.lastPosition)
+        : null,
+    bestScore:
+      typeof rawRace?.bestScore === 'number' && rawRace.bestScore >= 0
+        ? Math.round(rawRace.bestScore)
+        : 0,
+    bestCombo:
+      typeof rawRace?.bestCombo === 'number' && rawRace.bestCombo >= 1
+        ? Math.round(rawRace.bestCombo)
+        : 1,
+  }
+}
+
 function defaultUnlockedIds(): VehicleId[] {
   return VEHICLES.filter((v) => !v.locked).map((v) => v.id)
 }
@@ -64,19 +114,14 @@ export function createDefaultProgression(): PlayerProgression {
     credits: STARTING_CREDITS,
     unlockedVehicles: unlocked,
     equippedVehicleId: unlocked[0] ?? VEHICLES[0].id,
+    vehicleColors: {},
+    unlockedVehicleColors: {},
     bestRecords: {
-      race: {
-        bestTimeSec: null,
-        racesPlayed: 0,
-        wins: 0,
-        podiums: 0,
-        lastPosition: null,
-        bestScore: 0,
-        bestCombo: 1,
-      },
+      race: createEmptyRaceRecord(),
       'wrong-side': { bestScore: 0, bestDistanceKm: 0, bestNearMisses: 0, bestCombo: 1 },
       'traffic-rush': { bestScore: 0, bestDistanceKm: 0, bestNearMisses: 0, bestCombo: 1 },
     },
+    trackRecords: {},
   }
 }
 
@@ -109,40 +154,36 @@ export function loadPlayerProgression(): PlayerProgression {
           : fallback.credits,
       unlockedVehicles,
       equippedVehicleId,
-      bestRecords: {
-        race: (() => {
-          const parsedWins =
-            typeof rawRace?.wins === 'number' && rawRace.wins >= 0 ? Math.round(rawRace.wins) : 0
-          const parsedRaces =
-            typeof rawRace?.racesPlayed === 'number' && rawRace.racesPlayed >= 0
-              ? Math.round(rawRace.racesPlayed)
-              : parsedWins
-          const parsedPodiums =
-            typeof rawRace?.podiums === 'number' && rawRace.podiums >= 0
-              ? Math.round(rawRace.podiums)
-              : parsedWins
-          return {
-            bestTimeSec:
-              typeof rawRace?.bestTimeSec === 'number' && rawRace.bestTimeSec > 0
-                ? rawRace.bestTimeSec
-                : null,
-            racesPlayed: Math.max(parsedWins, parsedRaces),
-            wins: parsedWins,
-            podiums: Math.max(parsedWins, Math.min(Math.max(parsedWins, parsedRaces), parsedPodiums)),
-            lastPosition:
-              typeof rawRace?.lastPosition === 'number' && rawRace.lastPosition >= 1
-                ? Math.round(rawRace.lastPosition)
-                : null,
-            bestScore:
-              typeof rawRace?.bestScore === 'number' && rawRace.bestScore >= 0
-                ? Math.round(rawRace.bestScore)
-                : 0,
-            bestCombo:
-              typeof rawRace?.bestCombo === 'number' && rawRace.bestCombo >= 1
-                ? Math.round(rawRace.bestCombo)
-                : 1,
+      vehicleColors: (() => {
+        const result: Partial<Record<VehicleId, string>> = {}
+        const rawCols = parsed.vehicleColors
+        if (rawCols && typeof rawCols === 'object') {
+          for (const key of Object.keys(rawCols) as VehicleId[]) {
+            const val = rawCols[key]
+            if (VEHICLE_BY_ID[key] && typeof val === 'string' && /^#[0-9a-f]{6}$/i.test(val)) {
+              result[key] = val
+            }
           }
-        })(),
+        }
+        return result
+      })(),
+      unlockedVehicleColors: (() => {
+        const result: Partial<Record<VehicleId, string[]>> = {}
+        const rawUnlocked = parsed.unlockedVehicleColors
+        if (rawUnlocked && typeof rawUnlocked === 'object') {
+          for (const key of Object.keys(rawUnlocked) as VehicleId[]) {
+            const list = rawUnlocked[key]
+            if (VEHICLE_BY_ID[key] && Array.isArray(list)) {
+              result[key] = list.filter(
+                (val): val is string => typeof val === 'string' && /^#[0-9a-f]{6}$/i.test(val),
+              )
+            }
+          }
+        }
+        return result
+      })(),
+      bestRecords: {
+        race: normalizeRaceRecord(rawRace),
         'wrong-side': {
           bestScore:
             typeof rawWs?.bestScore === 'number' && rawWs.bestScore >= 0
@@ -180,6 +221,18 @@ export function loadPlayerProgression(): PlayerProgression {
               : 1,
         },
       },
+      trackRecords: (() => {
+        const result: Partial<Record<TrackId, RaceBestRecord>> = {}
+        const rawTracks = parsed.trackRecords
+        if (rawTracks && typeof rawTracks === 'object') {
+          for (const key of Object.keys(rawTracks) as TrackId[]) {
+            if (TRACK_BY_ID[key] && rawTracks[key]) {
+              result[key] = normalizeRaceRecord(rawTracks[key])
+            }
+          }
+        }
+        return result
+      })(),
     }
   } catch {
     return fallback
@@ -203,6 +256,7 @@ export function applyRunOutcome(
   prev: PlayerProgression,
   input: {
     mode: GameModeId
+    trackId?: TrackId
     score: number
     nearMisses: number
     distanceKm: number
@@ -223,6 +277,17 @@ export function applyRunOutcome(
       'wrong-side': { ...prev.bestRecords['wrong-side'] },
       'traffic-rush': { ...prev.bestRecords['traffic-rush'] },
     },
+    trackRecords: { ...(prev.trackRecords ?? {}) },
+  }
+
+  const resolvedTrackId: TrackId =
+    input.trackId && TRACK_BY_ID[input.trackId] ? input.trackId : DEFAULT_TRACK_ID
+  const ensureTrackRec = (): RaceBestRecord => {
+    const existing = next.trackRecords?.[resolvedTrackId]
+    const copy = existing ? { ...existing } : createEmptyRaceRecord()
+    if (!next.trackRecords) next.trackRecords = {}
+    next.trackRecords[resolvedTrackId] = copy
+    return copy
   }
 
   if (input.mode === 'race' && input.raceFinished) {
@@ -233,31 +298,46 @@ export function applyRunOutcome(
       Math.round(input.score * SCORE_TO_CREDITS_RATE),
     )
     const prevRec = next.bestRecords.race
+    const trackRec = ensureTrackRec()
 
     prevRec.racesPlayed += 1
     prevRec.lastPosition = input.position
+    trackRec.racesPlayed += 1
+    trackRec.lastPosition = input.position
+    if (trackRec.bestTimeSec === null || input.elapsedSec < trackRec.bestTimeSec) {
+      trackRec.bestTimeSec = Number(input.elapsedSec.toFixed(2))
+    }
     if (prevRec.bestTimeSec === null || input.elapsedSec < prevRec.bestTimeSec) {
       prevRec.bestTimeSec = Number(input.elapsedSec.toFixed(2))
       newBestTime = true
     }
     if (input.position === 1) {
       prevRec.wins += 1
+      trackRec.wins += 1
     }
     if (input.position <= 3) {
       prevRec.podiums += 1
+      trackRec.podiums += 1
+    }
+    if (input.score > trackRec.bestScore) {
+      trackRec.bestScore = input.score
     }
     if (input.score > prevRec.bestScore) {
       prevRec.bestScore = input.score
       newBestScore = true
     }
     prevRec.bestCombo = Math.max(prevRec.bestCombo, input.bestCombo)
+    trackRec.bestCombo = Math.max(trackRec.bestCombo, input.bestCombo)
 
     creditsEarned = posBonus + skillBonus + (newBestTime ? 250 : 0)
   } else if (input.mode === 'race' && !input.raceFinished && input.elapsedSec >= MIN_RACE_FORFEIT_SEC) {
     // Quitting mid-race after real racing begins records an unfinished race attempt in win ratio
     const prevRec = next.bestRecords.race
+    const trackRec = ensureTrackRec()
     prevRec.racesPlayed += 1
     prevRec.lastPosition = input.position
+    trackRec.racesPlayed += 1
+    trackRec.lastPosition = input.position
   } else if (input.mode !== 'race' && (input.score > 0 || input.distanceKm >= 0.05)) {
     const modeRec = next.bestRecords[input.mode]
     if (input.score > modeRec.bestScore) {
@@ -320,4 +400,44 @@ export function purchaseVehicle(
   }
   savePlayerProgression(next)
   return { ok: true, next }
+}
+
+export function setVehiclePaintColor(
+  prev: PlayerProgression,
+  vehicleId: VehicleId,
+  hex: string | null,
+): { ok: boolean; purchased: boolean; next: PlayerProgression } {
+  const nextColors: Partial<Record<VehicleId, string>> = { ...(prev.vehicleColors ?? {}) }
+  if (!hex) {
+    delete nextColors[vehicleId]
+    const next: PlayerProgression = { ...prev, vehicleColors: nextColors }
+    savePlayerProgression(next)
+    return { ok: true, purchased: false, next }
+  }
+
+  const nextUnlocked: Partial<Record<VehicleId, string[]>> = {
+    ...(prev.unlockedVehicleColors ?? {}),
+  }
+  const owned = nextUnlocked[vehicleId] ?? []
+  if (owned.includes(hex)) {
+    nextColors[vehicleId] = hex
+    const next: PlayerProgression = { ...prev, vehicleColors: nextColors }
+    savePlayerProgression(next)
+    return { ok: true, purchased: false, next }
+  }
+
+  if (prev.credits < PAINT_COLOR_PRICE) {
+    return { ok: false, purchased: false, next: prev }
+  }
+
+  nextUnlocked[vehicleId] = [...owned, hex]
+  nextColors[vehicleId] = hex
+  const next: PlayerProgression = {
+    ...prev,
+    credits: prev.credits - PAINT_COLOR_PRICE,
+    vehicleColors: nextColors,
+    unlockedVehicleColors: nextUnlocked,
+  }
+  savePlayerProgression(next)
+  return { ok: true, purchased: true, next }
 }

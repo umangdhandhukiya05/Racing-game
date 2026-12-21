@@ -117,22 +117,111 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   }
 `
 
+const DAY_SKY_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uSunDir;
+  uniform vec3 uHorizonColor;
+  uniform float uTime;
+  varying vec3 vWorldDir;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  float fbmClouds(vec2 p) {
+    float val = 0.0;
+    float amp = 0.5;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 4; i++) {
+      val += amp * valueNoise(p);
+      p = rot * p * 2.04 + vec2(7.3, -4.1);
+      amp *= 0.5;
+    }
+    return val;
+  }
+
+  void main() {
+    vec3 dir = normalize(vWorldDir);
+    float elev = clamp(dir.y, -0.2, 1.0);
+    float upFactor = pow(max(0.0, elev), 0.55);
+
+    // Crisp sunny daytime sky gradient seamlessly blended into fog horizon
+    vec3 zenithCol = vec3(0.11, 0.34, 0.78);
+    vec3 midSky = vec3(0.30, 0.56, 0.89);
+    vec3 horizonBase = uHorizonColor;
+
+    vec3 skyCol = mix(horizonBase, midSky, smoothstep(0.0, 0.34, upFactor));
+    skyCol = mix(skyCol, zenithCol, smoothstep(0.28, 0.95, upFactor));
+
+    // Warm atmospheric glow & bright sun disc
+    float sunCos = max(0.0, dot(dir, uSunDir));
+    float horizonBand = exp(-max(0.0, elev) * 4.5);
+    skyCol += vec3(0.22, 0.19, 0.12) * pow(sunCos, 4.0) * horizonBand * 0.65;
+    float sunHalo = pow(sunCos, 64.0) * 0.55 + smoothstep(0.9985, 0.9997, sunCos) * 2.2;
+    skyCol += vec3(1.0, 0.95, 0.82) * sunHalo * smoothstep(-0.04, 0.06, dir.y);
+
+    // Bright fluffy cumulus clouds drifting lazily across the day sky
+    if (dir.y > 0.02) {
+      vec2 cloudUv = (dir.xz / (dir.y + 0.22)) * 0.8 + uTime * vec2(0.01, 0.005);
+      float density = fbmClouds(cloudUv);
+      float wisps = fbmClouds(cloudUv * 2.2 - uTime * vec2(0.006, 0.003));
+      float cloudCov = smoothstep(0.49, 0.77, density * 0.78 + wisps * 0.24);
+      float horizonFade = smoothstep(0.02, 0.22, dir.y);
+      cloudCov *= horizonFade * 0.82;
+
+      float sunLit = smoothstep(0.15, 0.85, sunCos);
+      vec3 cloudShadow = vec3(0.56, 0.65, 0.76);
+      vec3 cloudBright = mix(vec3(0.92, 0.95, 0.99), vec3(1.0, 0.98, 0.92), sunLit);
+      float edgeLight = smoothstep(0.76, 0.44, density);
+      vec3 cloudColor = mix(cloudShadow, cloudBright, 0.38 + 0.62 * edgeLight);
+
+      skyCol = mix(skyCol, cloudColor, cloudCov);
+    }
+
+    if (dir.y < 0.0) {
+      skyCol = mix(horizonBase, vec3(0.32, 0.44, 0.28), smoothstep(0.0, -0.22, dir.y));
+    }
+
+    gl_FragColor = vec4(skyCol, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`
+
 export interface RealisticSkyProps {
   /** Normalized direction pointing toward the sunset/dusk key light source. */
   sunDirection: [number, number, number]
+  /** Visual lighting mood: `'dusk'` (classic city) or `'day'` (tunnel circuit). */
+  mode?: 'dusk' | 'day'
 }
 
 /**
- * Full-sphere atmospheric dusk sky dome featuring sunset horizon scattering,
- * drifting backlit twilight clouds, subtle zenith stars, and fog-matched haze.
+ * Full-sphere atmospheric sky dome supporting both dusk twilight and bright
+ * sunny daytime skies with fog-matched horizon haze.
  */
-export const RealisticSky = memo(function RealisticSky({ sunDirection }: RealisticSkyProps) {
+export const RealisticSky = memo(function RealisticSky({
+  sunDirection,
+  mode = 'dusk',
+}: RealisticSkyProps) {
   const meshRef = useRef<Mesh>(null)
 
   const material = useMemo(() => {
     const sunVec = new Vector3(sunDirection[0], sunDirection[1], sunDirection[2]).normalize()
-    // Linear RGB equivalent of horizon fog #432c52 for seamless building silhouette blend
-    const horizonLinear = new Vector3(0.056, 0.025, 0.084)
+    // Linear RGB equivalents matching scene fog (#432c52 for dusk, #cde3f7 for day)
+    const horizonLinear =
+      mode === 'day' ? new Vector3(0.60, 0.76, 0.93) : new Vector3(0.056, 0.025, 0.084)
 
     return new ShaderMaterial({
       side: BackSide,
@@ -144,9 +233,9 @@ export const RealisticSky = memo(function RealisticSky({ sunDirection }: Realist
         uTime: { value: 0 },
       },
       vertexShader: SKY_VERTEX_SHADER,
-      fragmentShader: SKY_FRAGMENT_SHADER,
+      fragmentShader: mode === 'day' ? DAY_SKY_FRAGMENT_SHADER : SKY_FRAGMENT_SHADER,
     })
-  }, [sunDirection])
+  }, [sunDirection, mode])
 
   useEffect(() => {
     return () => {

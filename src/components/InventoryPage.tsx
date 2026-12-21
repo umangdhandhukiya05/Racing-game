@@ -1,4 +1,11 @@
-import { VEHICLE_BY_ID, VEHICLES, type VehicleId } from '../data/vehicles'
+import { useEffect, useState } from 'react'
+import {
+  PAINT_COLOR_PRICE,
+  PLAYER_PAINT_OPTIONS,
+  VEHICLE_BY_ID,
+  VEHICLES,
+  type VehicleId,
+} from '../data/vehicles'
 import { racingAudio } from '../utils/racingAudio'
 import { computeVehicleDynamics } from '../utils/vehiclePhysics'
 import { CurrencyCoinIcon, SoundIcon } from './HudIcons'
@@ -9,9 +16,13 @@ export interface InventoryPageProps {
   unlockedVehicles: VehicleId[]
   equippedVehicleId: VehicleId
   previewVehicleId: VehicleId
+  savedColorHex: string | null
+  unlockedColorsForPreview: string[]
   soundMuted: boolean
   onToggleSound: () => void
   onPreviewVehicle: (id: VehicleId) => void
+  onPreviewColorChange: (hex: string | null) => void
+  onSelectColor: (id: VehicleId, hex: string | null) => boolean | void
   onUnlockVehicle: (id: VehicleId) => void
   onEquipVehicle: (id: VehicleId) => void
   onBack: () => void
@@ -49,19 +60,36 @@ export function InventoryPage({
   unlockedVehicles,
   equippedVehicleId,
   previewVehicleId,
+  savedColorHex,
+  unlockedColorsForPreview,
   soundMuted,
   onToggleSound,
   onPreviewVehicle,
+  onPreviewColorChange,
+  onSelectColor,
   onUnlockVehicle,
   onEquipVehicle,
   onBack,
 }: InventoryPageProps) {
+  const [pendingBuyHex, setPendingBuyHex] = useState<string | null>(null)
+
+  useEffect(() => {
+    setPendingBuyHex(null)
+    onPreviewColorChange(savedColorHex)
+  }, [previewVehicleId, savedColorHex, onPreviewColorChange])
+
   const preview = VEHICLE_BY_ID[previewVehicleId]
   const previewDynamics = computeVehicleDynamics(preview)
   const isAlreadyEquipped = previewVehicleId === equippedVehicleId
   const isLocked = !unlockedVehicles.includes(previewVehicleId)
   const canAfford = credits >= preview.price
   const shortfall = Math.max(0, preview.price - credits)
+  const displayedHex = pendingBuyHex ?? savedColorHex
+  const activePaintOption =
+    PLAYER_PAINT_OPTIONS.find((p) => p.hex === displayedHex) ?? PLAYER_PAINT_OPTIONS[0]
+  const pendingPaintOption = pendingBuyHex
+    ? PLAYER_PAINT_OPTIONS.find((p) => p.hex === pendingBuyHex) ?? null
+    : null
 
   return (
     <div className="inventory-page">
@@ -204,6 +232,98 @@ export function InventoryPage({
             </div>
           </div>
         )}
+
+        <aside className="inventory-page__paint-card" aria-label="Body Paint Color">
+          <p className="inventory-page__cat">Customization</p>
+          <h2 className="inventory-page__paint-title">Body Paint</h2>
+          <p className="inventory-page__paint-active">{activePaintOption.name}</p>
+          <p className="inventory-page__paint-cost">
+            {PAINT_COLOR_PRICE} CR per color
+          </p>
+
+          <div className="inventory-page__swatches" role="radiogroup" aria-label="Car Paint Color">
+            {PLAYER_PAINT_OPTIONS.map((opt) => {
+              const isSelected = (displayedHex ?? null) === opt.hex
+              const isOwned = opt.hex === null || unlockedColorsForPreview.includes(opt.hex)
+              const canBuy = credits >= opt.price
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  title={
+                    isOwned
+                      ? `${opt.name} (Owned)`
+                      : `${opt.name} — ${opt.price} CR`
+                  }
+                  aria-label={opt.name}
+                  className={`inventory-page__swatch${
+                    opt.hex === null ? ' inventory-page__swatch--factory' : ''
+                  }${isSelected ? ' inventory-page__swatch--selected' : ''}${
+                    !isOwned && !canBuy ? ' inventory-page__swatch--locked' : ''
+                  }`}
+                  style={opt.hex ? { backgroundColor: opt.hex } : undefined}
+                  onClick={() => {
+                    if (isOwned) {
+                      setPendingBuyHex(null)
+                      onPreviewColorChange(opt.hex)
+                      onSelectColor(previewVehicleId, opt.hex)
+                      return
+                    }
+                    if (!canBuy) {
+                      racingAudio.playUiLocked()
+                      return
+                    }
+                    racingAudio.playUiClick()
+                    setPendingBuyHex(opt.hex)
+                    onPreviewColorChange(opt.hex)
+                  }}
+                >
+                  {opt.hex === null ? (
+                    <span className="inventory-page__swatch-stock">FREE</span>
+                  ) : !isOwned ? (
+                    <span className="inventory-page__swatch-price">{opt.price} CR</span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+
+          {pendingPaintOption && (
+            <div className="inventory-page__paint-confirm" role="dialog" aria-label="Confirm Paint Purchase">
+              <p className="inventory-page__paint-confirm-text">
+                Buy <strong>{pendingPaintOption.name}</strong> for{' '}
+                <span>{pendingPaintOption.price} CR</span>?
+              </p>
+              <div className="inventory-page__paint-confirm-actions">
+                <button
+                  type="button"
+                  className="inventory-page__paint-confirm-btn inventory-page__paint-confirm-btn--buy"
+                  onClick={() => {
+                    const bought = onSelectColor(previewVehicleId, pendingPaintOption.hex)
+                    if (bought !== false) {
+                      setPendingBuyHex(null)
+                    }
+                  }}
+                >
+                  Buy
+                </button>
+                <button
+                  type="button"
+                  className="inventory-page__paint-confirm-btn"
+                  onClick={() => {
+                    racingAudio.playUiClick()
+                    setPendingBuyHex(null)
+                    onPreviewColorChange(savedColorHex)
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </aside>
       </div>
 
       <footer className="inventory-page__bottom">

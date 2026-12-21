@@ -1254,24 +1254,6 @@ class RacingAudioEngine {
     }
   }
 
-  public playPropSmash(kind: 'cone' | 'barrel'): void {
-    const ctx = this.ctx
-    const gate = this.activeGateGain
-    if (!ctx || !gate || this.muted) return
-    const now = ctx.currentTime
-
-    const osc = ctx.createOscillator()
-    osc.type = 'sine'
-    osc.frequency.setValueAtTime(kind === 'barrel' ? 165 : 240, now)
-    osc.frequency.exponentialRampToValueAtTime(kind === 'barrel' ? 68 : 96, now + 0.12)
-    const g = ctx.createGain()
-    g.gain.setValueAtTime(kind === 'barrel' ? 0.22 : 0.14, now)
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.14)
-    osc.connect(g).connect(gate)
-    osc.start(now)
-    osc.stop(now + 0.15)
-  }
-
   public playLanding(airTimeSec: number): void {
     const ctx = this.ctx
     const gate = this.activeGateGain

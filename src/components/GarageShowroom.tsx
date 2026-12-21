@@ -1,38 +1,66 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { Environment, Lightformer, OrbitControls, useGLTF } from '@react-three/drei'
-import { Box3, Group, Mesh } from 'three'
+import { Box3, Group, Material, Mesh, MeshStandardMaterial } from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import { VEHICLE_BY_ID, type VehicleId } from '../data/vehicles'
 
 export interface GarageShowroomProps {
   previewVehicleId: VehicleId
+  previewColorHex?: string | null
 }
 
-export function GarageShowroom({ previewVehicleId }: GarageShowroomProps) {
+export function GarageShowroom({
+  previewVehicleId,
+  previewColorHex = null,
+}: GarageShowroomProps) {
   const vehicle = VEHICLE_BY_ID[previewVehicleId]
   const { scene } = useGLTF(vehicle.modelUrl)
   const turntableRef = useRef<Group>(null)
   const controlsRef = useRef<OrbitControlsImpl>(null)
   const { camera } = useThree()
 
-  const { clonedScene, groundOffsetY } = useMemo(() => {
+  const { clonedScene, groundOffsetY, clonedMats } = useMemo(() => {
     const clone = scene.clone(true)
     clone.position.set(0, 0, 0)
     clone.rotation.set(0, 0, 0)
     clone.updateMatrixWorld(true)
 
+    const matsToDispose: Material[] = []
     clone.traverse((obj) => {
       if (obj instanceof Mesh) {
         obj.castShadow = true
         obj.receiveShadow = true
+        if (previewColorHex) {
+          const isMulti = Array.isArray(obj.material)
+          const origList: Material[] = isMulti
+            ? (obj.material as Material[])
+            : [obj.material as Material]
+          const nextList = origList.map((m: Material) => {
+            if (m instanceof MeshStandardMaterial && m.name === vehicle.paintMaterial) {
+              const cloned = m.clone()
+              cloned.color.set(previewColorHex)
+              cloned.needsUpdate = true
+              matsToDispose.push(cloned)
+              return cloned
+            }
+            return m
+          })
+          obj.material = isMulti ? nextList : nextList[0]
+        }
       }
     })
 
     const box = new Box3().setFromObject(clone)
     const offset = Number.isFinite(box.min.y) ? -box.min.y : 0
-    return { clonedScene: clone, groundOffsetY: offset }
-  }, [scene])
+    return { clonedScene: clone, groundOffsetY: offset, clonedMats: matsToDispose }
+  }, [scene, previewColorHex, vehicle.paintMaterial])
+
+  useEffect(() => {
+    return () => {
+      clonedMats.forEach((m) => m.dispose())
+    }
+  }, [clonedMats])
 
   useEffect(() => {
     const persp = camera as { fov?: number; updateProjectionMatrix?: () => void }

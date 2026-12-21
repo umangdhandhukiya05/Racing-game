@@ -107,7 +107,9 @@ export function MinimapRadar({ size = 158 }: MinimapRadarProps) {
               if (i === 0) ctx.moveTo(sp.x, sp.y)
               else ctx.lineTo(sp.x, sp.y)
             }
-            ctx.closePath()
+            if (liveHudTelemetry.trackClosed) {
+              ctx.closePath()
+            }
 
             // Outer shoulder border
             ctx.strokeStyle = 'rgba(15, 23, 42, 0.95)'

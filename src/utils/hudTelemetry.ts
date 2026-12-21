@@ -49,6 +49,7 @@ export interface LiveHudTelemetry {
     actionLabel: string | null
   }
   trackPoints: Array<{ x: number; z: number }>
+  trackClosed: boolean
   buildings: MinimapBuilding[]
   ramps: MinimapRamp[]
   boostPads: MinimapBoostPad[]
@@ -82,6 +83,7 @@ export const liveHudTelemetry: LiveHudTelemetry = {
     actionLabel: null,
   },
   trackPoints: [],
+  trackClosed: true,
   buildings: [],
   ramps: [],
   boostPads: [],

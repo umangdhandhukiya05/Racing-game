@@ -11,6 +11,8 @@ import { NitroMeter, NitroSpeedOverlay } from './components/NitroMeter'
 import { SpeedometerGauge } from './components/SpeedometerGauge'
 import { MainMenu, type GameModeId } from './components/MainMenu'
 import { RacingLoader } from './components/RacingLoader'
+import { TrackSelectPage } from './components/TrackSelectPage'
+import { DEFAULT_TRACK_ID, TRACK_BY_ID, type TrackId } from './data/tracks'
 import { VEHICLES, type VehicleId } from './data/vehicles'
 import {
   applyRunOutcome,
@@ -18,6 +20,7 @@ import {
   loadPlayerProgression,
   purchaseVehicle,
   savePlayerProgression,
+  setVehiclePaintColor,
   type PlayerProgression,
   type RunOutcomeSummary,
 } from './utils/progressionStore'
@@ -92,9 +95,11 @@ export function App() {
   const [isSceneReady, setIsSceneReady] = useState(false)
   const [loaderDone, setLoaderDone] = useState(false)
   const [inInventory, setInInventory] = useState(false)
+  const [inTrackSelect, setInTrackSelect] = useState(false)
   const [started, setStarted] = useState(false)
   const [raceSessionId, setRaceSessionId] = useState(0)
   const [selectedMode, setSelectedMode] = useState<GameModeId>('race')
+  const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(DEFAULT_TRACK_ID)
   const [drivingCamMode, setDrivingCamMode] = useState<DrivingCameraMode>('chase')
   const [progression, setProgression] = useState<PlayerProgression>(() =>
     loadPlayerProgression(),
@@ -102,7 +107,9 @@ export function App() {
   const [previewVehicleId, setPreviewVehicleId] = useState<VehicleId>(
     () => loadPlayerProgression().equippedVehicleId ?? VEHICLES[0].id,
   )
-  const [showColliders, setShowColliders] = useState(false)
+  const [previewColorHex, setPreviewColorHex] = useState<string | null>(
+    () => loadPlayerProgression().vehicleColors?.[loadPlayerProgression().equippedVehicleId ?? VEHICLES[0].id] ?? null,
+  )
   const [soundMuted, setSoundMuted] = useState(() => racingAudio.isMuted())
   const [cinematicLabel, setCinematicLabel] = useState('CAM 01 // FRONT TRACKING')
   const [driftDeg, setDriftDeg] = useState(0)
@@ -153,6 +160,9 @@ export function App() {
   }, [])
 
   const equippedVehicleId = progression.equippedVehicleId
+  const activeTrackId: TrackId =
+    selectedMode === 'race' ? selectedTrackId : DEFAULT_TRACK_ID
+  const activeTrack = TRACK_BY_ID[activeTrackId]
 
   const handleSceneReady = useCallback(() => {
     setIsSceneReady(true)
@@ -176,6 +186,7 @@ export function App() {
       bankedSessionRef.current = session
       const { next, summary } = applyRunOutcome(progression, {
         mode: selectedMode,
+        trackId: activeTrackId,
         score: hud.score,
         nearMisses: hud.nearMisses,
         distanceKm: hud.distanceKm,
@@ -189,7 +200,7 @@ export function App() {
         setLastRunOutcome(summary)
       }
     },
-    [progression, selectedMode],
+    [progression, selectedMode, activeTrackId],
   )
 
   useEffect(() => {
@@ -206,8 +217,9 @@ export function App() {
   const handleOpenInventory = useCallback(() => {
     racingAudio.playUiClick()
     setPreviewVehicleId(equippedVehicleId)
+    setPreviewColorHex(progression.vehicleColors?.[equippedVehicleId] ?? null)
     setInInventory(true)
-  }, [equippedVehicleId])
+  }, [equippedVehicleId, progression.vehicleColors])
 
   const handleUnlockVehicle = useCallback(
     (id: VehicleId) => {
@@ -238,6 +250,24 @@ export function App() {
     [progression],
   )
 
+  const handleSelectVehicleColor = useCallback(
+    (id: VehicleId, hex: string | null): boolean => {
+      const result = setVehiclePaintColor(progression, id, hex)
+      if (!result.ok) {
+        racingAudio.playUiLocked()
+        return false
+      }
+      if (result.purchased) {
+        racingAudio.playUiConfirm()
+      } else {
+        racingAudio.playUiClick()
+      }
+      setProgression(result.next)
+      return true
+    },
+    [progression],
+  )
+
   useEffect(() => {
     racingAudio.bindGlobalUnlock()
   }, [])
@@ -253,7 +283,9 @@ export function App() {
     if (!nextMuted) racingAudio.playUiClick()
   }, [])
 
-  const handleStartGame = useCallback(() => {
+  const handleLaunchRace = useCallback((trackId: TrackId) => {
+    setSelectedTrackId(trackId)
+    setInTrackSelect(false)
     racingAudio.unlock()
     racingAudio.playStartIgnition()
     setLastRunOutcome(null)
@@ -261,6 +293,20 @@ export function App() {
     setRaceSessionId((prev) => prev + 1)
     setStarted(true)
   }, [])
+
+  const handleStartGame = useCallback(() => {
+    if (selectedMode === 'race') {
+      racingAudio.playUiClick()
+      setInTrackSelect(true)
+      return
+    }
+    racingAudio.unlock()
+    racingAudio.playStartIgnition()
+    setLastRunOutcome(null)
+    setModeHud(INITIAL_MODE_HUD)
+    setRaceSessionId((prev) => prev + 1)
+    setStarted(true)
+  }, [selectedMode])
 
   const handleRestartRace = useCallback(() => {
     bankSessionProgress(modeHud, raceSessionId)
@@ -300,22 +346,34 @@ export function App() {
         onComplete={handleLoaderComplete}
       />
 
-      {loaderDone && !inInventory && !started && (
+      {loaderDone && !inInventory && !inTrackSelect && !started && (
         <MainMenu
           selectedMode={selectedMode}
           onSelectMode={setSelectedMode}
+          selectedTrackId={selectedTrackId}
           equippedVehicleId={equippedVehicleId}
           credits={progression.credits}
           bestRecords={progression.bestRecords}
           lastRunOutcome={lastRunOutcome}
           onDismissRunOutcome={() => setLastRunOutcome(null)}
-          showColliders={showColliders}
-          onToggleColliders={() => setShowColliders((prev) => !prev)}
           soundMuted={soundMuted}
           onToggleSound={handleToggleSound}
           cinematicLabel={cinematicLabel}
           onOpenInventory={handleOpenInventory}
           onStart={handleStartGame}
+        />
+      )}
+
+      {loaderDone && !inInventory && inTrackSelect && !started && (
+        <TrackSelectPage
+          selectedTrackId={selectedTrackId}
+          credits={progression.credits}
+          trackRecords={progression.trackRecords}
+          soundMuted={soundMuted}
+          onToggleSound={handleToggleSound}
+          onSelectTrack={setSelectedTrackId}
+          onStartRace={handleLaunchRace}
+          onBack={() => setInTrackSelect(false)}
         />
       )}
 
@@ -325,9 +383,13 @@ export function App() {
           unlockedVehicles={progression.unlockedVehicles}
           equippedVehicleId={equippedVehicleId}
           previewVehicleId={previewVehicleId}
+          savedColorHex={progression.vehicleColors?.[previewVehicleId] ?? null}
+          unlockedColorsForPreview={progression.unlockedVehicleColors?.[previewVehicleId] ?? []}
           soundMuted={soundMuted}
           onToggleSound={handleToggleSound}
           onPreviewVehicle={setPreviewVehicleId}
+          onPreviewColorChange={setPreviewColorHex}
+          onSelectColor={handleSelectVehicleColor}
           onUnlockVehicle={handleUnlockVehicle}
           onEquipVehicle={handleEquipVehicle}
           onBack={() => {
@@ -377,9 +439,13 @@ export function App() {
                     </span>
                   </div>
                   <div className="drive-hud__stat-pill">
-                    <span className="drive-hud__stat-label">LAP</span>
+                    <span className="drive-hud__stat-label">
+                      {activeTrack.isPointToPoint ? 'FORMAT' : 'LAP'}
+                    </span>
                     <span className="drive-hud__stat-val">
-                      {modeHud.lap}/{modeHud.totalLaps}
+                      {activeTrack.isPointToPoint
+                        ? 'SPRINT'
+                        : `${modeHud.lap}/${modeHud.totalLaps}`}
                     </span>
                   </div>
                   <div className="drive-hud__stat-pill">
@@ -453,7 +519,11 @@ export function App() {
                   </button>
                 ))}
               </div>
-              <div className="drive-hud__mode-badge">{MODE_LABELS[selectedMode]}</div>
+              <div className="drive-hud__mode-badge">
+                {selectedMode === 'race'
+                  ? `${MODE_LABELS[selectedMode]} • ${activeTrack.shortName}`
+                  : MODE_LABELS[selectedMode]}
+              </div>
               <div className="drive-hud__credits-pill" aria-label="Player Credits">
                 <CurrencyCoinIcon size={18} className="drive-hud__coin-icon" />
                 <span className="drive-hud__credits-val">
@@ -520,7 +590,11 @@ export function App() {
           {selectedMode === 'race' && modeHud.raceFinished && (
             <div className="drive-hud__results-backdrop">
               <div className="drive-hud__results-card">
-                <div className="drive-hud__results-kicker">3-LAP CIRCUIT COMPLETE</div>
+                <div className="drive-hud__results-kicker">
+                  {activeTrack.isPointToPoint
+                    ? 'POINT-TO-POINT SPRINT COMPLETE'
+                    : '3-LAP CIRCUIT COMPLETE'}
+                </div>
                 <h2 className="drive-hud__results-title">
                   {formatOrdinal(modeHud.position)}
                 </h2>
@@ -567,7 +641,9 @@ export function App() {
                       <span className="drive-hud__results-time">
                         {racer.finishTimeSec !== null
                           ? `${racer.finishTimeSec.toFixed(2)}s`
-                          : `LAP ${racer.lap}/3`}
+                          : activeTrack.isPointToPoint
+                            ? 'RACING'
+                            : `LAP ${racer.lap}/${activeTrack.laps}`}
                       </span>
                     </div>
                   ))}
@@ -652,11 +728,17 @@ export function App() {
       >
         <Suspense fallback={null}>
           {inInventory ? (
-            <GarageShowroom previewVehicleId={previewVehicleId} />
+            <GarageShowroom
+              previewVehicleId={previewVehicleId}
+              previewColorHex={previewColorHex}
+            />
           ) : (
-            <Physics timeStep="vary" debug={showColliders} gravity={[0, -9.81, 0]}>
+            <Physics key={activeTrackId} timeStep="vary" gravity={[0, -9.81, 0]}>
               <GameScene
+                key={activeTrackId}
+                trackId={activeTrackId}
                 vehicleId={equippedVehicleId}
+                playerPaintHex={progression.vehicleColors?.[equippedVehicleId] ?? null}
                 selectedMode={selectedMode}
                 started={started}
                 raceSessionId={raceSessionId}

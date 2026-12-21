@@ -92,7 +92,7 @@ function advanceComboChain(state: ComboState, label: string, cfg: ComboConfig): 
  */
 export function registerComboEvent(
   state: ComboState,
-  _kind: 'near-miss' | 'overtake' | 'stunt-ramp' | 'prop' | 'pole',
+  _kind: 'near-miss' | 'overtake' | 'stunt-ramp' | 'pole',
   basePoints: number,
   baseNitroPct: number,
   label: string,

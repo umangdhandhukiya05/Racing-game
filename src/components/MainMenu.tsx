@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { TRACKS, TRACK_BY_ID, type TrackId } from '../data/tracks'
 import { VEHICLE_BY_ID, type VehicleId } from '../data/vehicles'
 import {
   computeRaceWinRatioPct,
@@ -9,7 +10,7 @@ import { racingAudio } from '../utils/racingAudio'
 import { CurrencyCoinIcon, SoundIcon } from './HudIcons'
 import './MainMenu.css'
 
-export type MenuTab = 'modes' | 'settings'
+export type MenuTab = 'modes'
 export type GameModeId = 'wrong-side' | 'traffic-rush' | 'race'
 
 const GAME_MODES: Array<{ id: GameModeId; name: string; desc: string }> = [
@@ -41,13 +42,12 @@ function formatModeBest(
 export interface MainMenuProps {
   selectedMode: GameModeId
   onSelectMode: (mode: GameModeId) => void
+  selectedTrackId: TrackId
   equippedVehicleId: VehicleId
   credits: number
   bestRecords: PlayerProgression['bestRecords']
   lastRunOutcome: RunOutcomeSummary | null
   onDismissRunOutcome: () => void
-  showColliders: boolean
-  onToggleColliders: () => void
   soundMuted: boolean
   onToggleSound: () => void
   cinematicLabel: string
@@ -58,13 +58,12 @@ export interface MainMenuProps {
 export function MainMenu({
   selectedMode,
   onSelectMode,
+  selectedTrackId,
   equippedVehicleId,
   credits,
   bestRecords,
   lastRunOutcome,
   onDismissRunOutcome,
-  showColliders,
-  onToggleColliders,
   soundMuted,
   onToggleSound,
   cinematicLabel,
@@ -79,6 +78,7 @@ export function MainMenu({
   }
 
   const activeModeLabel = GAME_MODES.find((m) => m.id === selectedMode)?.name ?? 'Race'
+  const activeTrackLabel = TRACK_BY_ID[selectedTrackId]?.shortName ?? TRACKS[0].shortName
   const activeVehicleLabel = VEHICLE_BY_ID[equippedVehicleId]?.name ?? 'Stock Pickup Racer'
 
   return (
@@ -128,17 +128,6 @@ export function MainMenu({
 
             <button
               type="button"
-              className={`main-menu__item${activeTab === 'settings' ? ' main-menu__item--active' : ''}`}
-              onClick={() => toggleTab('settings')}
-            >
-              <span>Setting</span>
-              <span className="main-menu__item-tag">
-                {showColliders ? 'Colliders On' : 'Default'}
-              </span>
-            </button>
-
-            <button
-              type="button"
               className="main-menu__item"
               onClick={onOpenInventory}
             >
@@ -147,9 +136,9 @@ export function MainMenu({
             </button>
           </nav>
 
-          <button type="button" className="main-menu__start" onClick={onStart}>
-            Start
-          </button>
+            <button type="button" className="main-menu__start" onClick={onStart}>
+              {selectedMode === 'race' ? 'Select Track' : 'Start'}
+            </button>
         </div>
 
         {activeTab === 'modes' && (
@@ -171,42 +160,10 @@ export function MainMenu({
                 <span className="main-menu__option-desc">{mode.desc}</span>
                 <span className="main-menu__option-best">
                   {formatModeBest(mode.id, bestRecords)}
+                  {mode.id === 'race' ? ` • ${TRACKS.length} TRACKS (${activeTrackLabel})` : ''}
                 </span>
               </button>
             ))}
-          </section>
-        )}
-
-        {activeTab === 'settings' && (
-          <section className="main-menu__panel" aria-label="Settings">
-            <div className="main-menu__panel-title">Settings</div>
-            <div className="main-menu__toggle-row">
-              <span>Engine &amp; SFX Audio</span>
-              <button
-                type="button"
-                className={`main-menu__pill-btn${
-                  !soundMuted ? ' main-menu__pill-btn--on' : ''
-                }`}
-                onClick={onToggleSound}
-              >
-                {soundMuted ? 'OFF' : 'ON'}
-              </button>
-            </div>
-            <div className="main-menu__toggle-row">
-              <span>Rapier Colliders Debug</span>
-              <button
-                type="button"
-                className={`main-menu__pill-btn${
-                  showColliders ? ' main-menu__pill-btn--on' : ''
-                }`}
-                onClick={() => {
-                  racingAudio.playUiClick()
-                  onToggleColliders()
-                }}
-              >
-                {showColliders ? 'ON' : 'OFF'}
-              </button>
-            </div>
           </section>
         )}
       </div>

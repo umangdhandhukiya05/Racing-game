@@ -11,6 +11,7 @@ import {
   Group,
   InstancedMesh,
   Matrix4,
+  NormalBlending,
   PointLight,
   ShaderMaterial,
   Sprite,
@@ -125,15 +126,15 @@ const JET_VANE_FRAGMENT_SHADER = /* glsl */ `
     float energy = (innerCore * 1.45 + diamonds * 1.25 + bodyFlame * 0.85 + tendrils * 0.78) * axialEnv * radialCut * viewFade * uIntensity;
     if (energy < 0.008) discard;
 
-    vec3 deepCobalt = vec3(0.05, 0.22, 0.96);
-    vec3 electricBlue = vec3(0.06, 0.62, 1.00);
-    vec3 plasmaWhite = vec3(0.92, 0.98, 1.00);
+    vec3 deepCobalt = vec3(0.02, 0.24, 0.98);
+    vec3 electricBlue = vec3(0.05, 0.68, 1.00);
+    vec3 plasmaWhite = vec3(0.95, 0.99, 1.00);
 
     vec3 col = mix(deepCobalt, electricBlue, clamp(bodyFlame * 0.95 + tendrils * 0.45, 0.0, 1.0));
-    col = mix(col, plasmaWhite, clamp(innerCore * 0.85 + diamonds * 0.95, 0.0, 1.0));
+    col = mix(col, plasmaWhite, clamp(innerCore * 0.8 + diamonds * 0.95, 0.0, 1.0));
 
-    float alpha = clamp(energy * 0.92, 0.0, 1.0);
-    gl_FragColor = vec4(col * (0.95 + innerCore * 0.7 + diamonds * 0.85), alpha);
+    float alpha = clamp(energy * 0.95, 0.0, 0.96);
+    gl_FragColor = vec4(col * (1.05 + innerCore * 0.45 + diamonds * 0.55), alpha);
   }
 `
 
@@ -178,12 +179,12 @@ const JET_CORE_FRAGMENT_SHADER = /* glsl */ `
     float heat = (0.58 + 0.52 * turb + diamonds * 0.9) * fresnelSoft * axialFade * uIntensity;
     if (heat < 0.008) discard;
 
-    vec3 outerBlue = vec3(0.04, 0.54, 1.00);
-    vec3 throatWhite = vec3(0.95, 0.99, 1.00);
+    vec3 outerBlue = vec3(0.03, 0.52, 1.00);
+    vec3 throatWhite = vec3(0.96, 0.99, 1.00);
     float coreMix = clamp(smoothstep(0.38, 0.0, along) * 0.85 + diamonds * 0.65, 0.0, 1.0);
     vec3 col = mix(outerBlue, throatWhite, coreMix);
 
-    gl_FragColor = vec4(col * (1.1 + coreMix * 0.8), clamp(heat * 0.88, 0.0, 1.0));
+    gl_FragColor = vec4(col * (1.05 + coreMix * 0.5), clamp(heat * 0.94, 0.0, 0.96));
   }
 `
 
@@ -223,11 +224,11 @@ const ASPHALT_GLOW_FRAGMENT_SHADER = /* glsl */ `
     float strength = radial * axial * shimmer * uIntensity;
     if (strength < 0.008) discard;
 
-    vec3 deepBlue = vec3(0.04, 0.34, 0.98);
-    vec3 skyGlow = vec3(0.32, 0.82, 1.00);
+    vec3 deepBlue = vec3(0.02, 0.36, 0.98);
+    vec3 skyGlow = vec3(0.18, 0.76, 1.00);
     vec3 col = mix(deepBlue, skyGlow, clamp(radial * (1.0 - along * 0.7), 0.0, 1.0));
 
-    gl_FragColor = vec4(col, clamp(strength * 0.56, 0.0, 0.75));
+    gl_FragColor = vec4(col, clamp(strength * 0.32, 0.0, 0.42));
   }
 `
 
@@ -382,7 +383,7 @@ export function NitroTailFlames({ activeRef, exhaustOffsets }: NitroTailFlamesPr
         uSeed: { value: 0.37 },
       },
       transparent: true,
-      blending: AdditiveBlending,
+      blending: NormalBlending,
       depthWrite: false,
       side: DoubleSide,
       toneMapped: false,
@@ -396,7 +397,7 @@ export function NitroTailFlames({ activeRef, exhaustOffsets }: NitroTailFlamesPr
         uSeed: { value: 0.37 },
       },
       transparent: true,
-      blending: AdditiveBlending,
+      blending: NormalBlending,
       depthWrite: false,
       side: DoubleSide,
       toneMapped: false,
@@ -410,7 +411,7 @@ export function NitroTailFlames({ activeRef, exhaustOffsets }: NitroTailFlamesPr
         uSeed: { value: 0.37 },
       },
       transparent: true,
-      blending: AdditiveBlending,
+      blending: NormalBlending,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -460,8 +461,8 @@ export function NitroTailFlames({ activeRef, exhaustOffsets }: NitroTailFlamesPr
     const activeBlend = warming && blend <= 0.025 ? 0.002 : blend
     for (let i = 0; i < exhaustOffsets.length; i++) {
       const pulse = 0.92 + Math.sin(t * 48 + i * 2.1) * 0.08 + Math.cos(t * 83 + i) * 0.05
-      const jetLen = warming && blend <= 0.025 ? 0.001 : (1.95 + activeBlend * 0.95) * pulse
-      const radScale = warming && blend <= 0.025 ? 0.001 : 0.85 + activeBlend * 0.25
+      const jetLen = warming && blend <= 0.025 ? 0.001 : (1.35 + activeBlend * 0.65) * pulse
+      const radScale = warming && blend <= 0.025 ? 0.001 : 0.78 + activeBlend * 0.22
 
       const plumeG = plumeRefs.current[i]
       if (plumeG) {
@@ -514,7 +515,7 @@ export function NitroTailFlames({ activeRef, exhaustOffsets }: NitroTailFlamesPr
       <group ref={flamesGroupRef}>
         {exhaustOffsets.map((offset, idx) => (
           <group key={idx}>
-            <group position={offset} rotation={[-0.042, 0, 0]}>
+            <group position={offset} rotation={[0.028, 0, 0]}>
               <group
                 ref={(el) => {
                   plumeRefs.current[idx] = el
@@ -537,14 +538,14 @@ export function NitroTailFlames({ activeRef, exhaustOffsets }: NitroTailFlamesPr
               ref={(el) => {
                 asphaltRefs.current[idx] = el
               }}
-              position={[offset[0], 0.024, offset[2] - 1.48]}
+              position={[offset[0], 0.036, offset[2] - 1.15]}
             >
               <mesh
                 rotation={[-Math.PI / 2, 0, 0]}
                 material={sharedShaders.asphaltMat}
                 renderOrder={3}
               >
-                <planeGeometry args={[1.05, 3.1]} />
+                <planeGeometry args={[0.85, 2.2]} />
               </mesh>
             </group>
           </group>

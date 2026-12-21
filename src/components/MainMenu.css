@@ -330,36 +330,6 @@
   color: #fbbf24;
 }
 
-.main-menu__toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
-  color: #e4e4e7;
-  font-size: 0.86rem;
-  font-weight: 600;
-}
-
-.main-menu__pill-btn {
-  padding: 5px 12px;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
-  font-family: inherit;
-  font-size: 0.76rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.main-menu__pill-btn--on {
-  background: #dc2626;
-  border-color: #f87171;
-}
-
 /* Bottom-right payout card, audio toggle + cinematic camera telemetry tag */
 .main-menu__right-stack {
   position: relative;

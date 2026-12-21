@@ -2,10 +2,12 @@ import { Environment, useEnvironment } from '@react-three/drei'
 import type { Euler } from '@react-three/fiber'
 
 export const GAME_HDRI_URL = '/environment/purple_foil_room_1k.hdr'
+export const DAY_HDRI_URL = '/environment/clarens_midday_4k.hdr'
 
 useEnvironment.preload({ files: GAME_HDRI_URL })
 
 export interface SceneEnvironmentProps {
+  hdriUrl?: string
   background?: boolean | 'only'
   backgroundBlurriness?: number
   backgroundIntensity?: number
@@ -20,6 +22,7 @@ export interface SceneEnvironmentProps {
  * across GameScene and GarageShowroom switches without premature GPU disposal.
  */
 export function SceneEnvironment({
+  hdriUrl = GAME_HDRI_URL,
   background = false,
   backgroundBlurriness = 0.65,
   backgroundIntensity = 0.45,
@@ -27,7 +30,7 @@ export function SceneEnvironment({
   environmentRotation = [0, 0, 0],
   backgroundRotation = [0, 0, 0],
 }: SceneEnvironmentProps) {
-  const envMap = useEnvironment({ files: GAME_HDRI_URL })
+  const envMap = useEnvironment({ files: hdriUrl })
 
   return (
     <Environment

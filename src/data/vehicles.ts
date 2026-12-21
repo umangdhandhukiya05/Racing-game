@@ -216,3 +216,27 @@ export const BOT_PAINT_SWATCHES: BotPaintSwatch[] = [
   { name: 'Crimson Red', hex: '#dc2626', accentHex: '#fef2f2' },
   { name: 'Neon Magenta', hex: '#db2777', accentHex: '#fdf2f8' },
 ]
+
+export const PAINT_COLOR_PRICE = 100
+
+export interface PlayerPaintOption {
+  id: string
+  name: string
+  hex: string | null
+  price: number
+}
+
+export const PLAYER_PAINT_OPTIONS: PlayerPaintOption[] = [
+  { id: 'factory', name: 'Factory Stock', hex: null, price: 0 },
+  { id: 'crimson', name: 'Crimson Red', hex: '#dc2626', price: PAINT_COLOR_PRICE },
+  { id: 'cobalt', name: 'Cobalt Blue', hex: '#1d4ed8', price: PAINT_COLOR_PRICE },
+  { id: 'hyper-orange', name: 'Hyper Orange', hex: '#ea580c', price: PAINT_COLOR_PRICE },
+  { id: 'signal-yellow', name: 'Signal Yellow', hex: '#eab308', price: PAINT_COLOR_PRICE },
+  { id: 'emerald', name: 'Emerald Green', hex: '#059669', price: PAINT_COLOR_PRICE },
+  { id: 'cyber-cyan', name: 'Cyber Cyan', hex: '#0891b2', price: PAINT_COLOR_PRICE },
+  { id: 'ultraviolet', name: 'Ultraviolet', hex: '#7c3aed', price: PAINT_COLOR_PRICE },
+  { id: 'neon-magenta', name: 'Neon Magenta', hex: '#db2777', price: PAINT_COLOR_PRICE },
+  { id: 'pearl-white', name: 'Pearl White', hex: '#f1f5f9', price: PAINT_COLOR_PRICE },
+  { id: 'metallic-silver', name: 'Metallic Silver', hex: '#94a3b8', price: PAINT_COLOR_PRICE },
+  { id: 'stealth-black', name: 'Stealth Black', hex: '#18181b', price: PAINT_COLOR_PRICE },
+]
