@@ -13,6 +13,8 @@ export interface RacingLoaderProps {
   gameTitle?: string
   /** Subtle subtitle below the game title. */
   gameSubtitle?: string
+  /** Minimum display duration in ms before fading out at 100%. */
+  minDisplayMs?: number
   /** Called once the loader reaches 100% and finishes fading out. */
   onComplete?: () => void
 }
@@ -136,6 +138,7 @@ export function RacingLoader({
   isSceneReady,
   gameTitle = 'ZIG RACE',
   gameSubtitle = 'STREET & TRACK SERIES',
+  minDisplayMs = MIN_DISPLAY_MS,
   onComplete,
 }: RacingLoaderProps) {
   const { active, progress, total, errors } = useProgress()
@@ -174,7 +177,7 @@ export function RacingLoader({
       lastNow = now
 
       const elapsed = now - startTime
-      const minTimeFactor = Math.min(1, elapsed / MIN_DISPLAY_MS)
+      const minTimeFactor = Math.min(1, elapsed / Math.max(1, minDisplayMs))
       const {
         active: isDownloading,
         progress: rawProgress,
@@ -212,7 +215,7 @@ export function RacingLoader({
 
     frameId = window.requestAnimationFrame(tick)
     return () => window.cancelAnimationFrame(frameId)
-  }, [])
+  }, [minDisplayMs])
 
   // Fade out cleanly after hitting 100%.
   const isComplete = displayProgress >= 100

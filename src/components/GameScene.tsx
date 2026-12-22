@@ -5786,7 +5786,10 @@ export const GameScene = memo(function GameScene({
         />
       )}
 
-      <SceneReadySignal onReady={onReady} />
+      <SceneReadySignal
+        key={`${track.id}-${started ? raceSessionId : 'lobby'}`}
+        onReady={onReady}
+      />
     </>
   )
 })

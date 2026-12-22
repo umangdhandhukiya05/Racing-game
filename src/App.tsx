@@ -98,6 +98,7 @@ function formatOrdinal(pos: number): string {
 export function App() {
   const [isSceneReady, setIsSceneReady] = useState(false)
   const [loaderDone, setLoaderDone] = useState(false)
+  const [loaderKey, setLoaderKey] = useState(0)
   const [inInventory, setInInventory] = useState(false)
   const [inTrackSelect, setInTrackSelect] = useState(false)
   const [started, setStarted] = useState(false)
@@ -306,6 +307,9 @@ export function App() {
     setSelectedTrackId(trackId)
     setInTrackSelect(false)
     setIsPaused(false)
+    setIsSceneReady(false)
+    setLoaderDone(false)
+    setLoaderKey((prev) => prev + 1)
     racingAudio.unlock()
     racingAudio.playStartIgnition()
     setLastRunOutcome(null)
@@ -321,6 +325,9 @@ export function App() {
       return
     }
     setIsPaused(false)
+    setIsSceneReady(false)
+    setLoaderDone(false)
+    setLoaderKey((prev) => prev + 1)
     racingAudio.unlock()
     racingAudio.playStartIgnition()
     setLastRunOutcome(null)
@@ -368,7 +375,14 @@ export function App() {
   return (
     <>
       <RacingLoader
+        key={loaderKey}
         isSceneReady={isSceneReady}
+        minDisplayMs={started ? 750 : 1600}
+        gameSubtitle={
+          started
+            ? `${MODE_LABELS[selectedMode].toUpperCase()} • ${activeTrack.shortName.toUpperCase()}`
+            : 'STREET & TRACK SERIES'
+        }
         onComplete={handleLoaderComplete}
       />
 
@@ -868,7 +882,12 @@ export function App() {
               previewColorHex={previewColorHex}
             />
           ) : (
-            <Physics key={sceneTrackId} timeStep="vary" gravity={[0, -9.81, 0]} paused={isPaused}>
+            <Physics
+              key={sceneTrackId}
+              timeStep="vary"
+              gravity={[0, -9.81, 0]}
+              paused={isPaused || !loaderDone}
+            >
               <GameScene
                 key={sceneTrackId}
                 trackId={sceneTrackId}
@@ -876,7 +895,7 @@ export function App() {
                 playerPaintHex={progression.vehicleColors?.[equippedVehicleId] ?? null}
                 selectedMode={selectedMode}
                 started={started}
-                paused={isPaused}
+                paused={isPaused || !loaderDone}
                 raceSessionId={raceSessionId}
                 cameraMode={drivingCamMode}
                 onCycleCamera={handleCycleCamera}
