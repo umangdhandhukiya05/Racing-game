@@ -19,9 +19,9 @@ import {
   type StreetPoleSpawn,
 } from './InteractiveProps'
 
-export const CHEVRON_SIGN_URL = '/models/chevron-alignment-sign.glb'
-export const NO_PARKING_SIGN_URL = '/models/no-parking-sign.glb'
-export const CURVE_AHEAD_SIGN_URL = '/models/curve-ahead-sign.glb'
+export const CHEVRON_SIGN_URL = '/assets/models/props/chevron-alignment-sign.glb'
+export const NO_PARKING_SIGN_URL = '/assets/models/props/no-parking-sign.glb'
+export const CURVE_AHEAD_SIGN_URL = '/assets/models/props/curve-ahead-sign.glb'
 
 useGLTF.preload(CHEVRON_SIGN_URL)
 useGLTF.preload(NO_PARKING_SIGN_URL)

@@ -289,7 +289,7 @@ class RacingAudioEngine {
     if (this.listenersBound || typeof window === 'undefined') return
     this.listenersBound = true
     if (!this.uiClickRawPromise) {
-      this.uiClickRawPromise = fetch('/audio/button-click.wav')
+      this.uiClickRawPromise = fetch('/assets/audio/button-click.wav')
         .then((res) => (res.ok ? res.arrayBuffer() : null))
         .catch(() => null)
     }
@@ -544,7 +544,7 @@ class RacingAudioEngine {
     if (!this.uiClickDecodePromise && !this.uiClickBuffer) {
       const rawP =
         this.uiClickRawPromise ??
-        fetch('/audio/button-click.wav')
+        fetch('/assets/audio/button-click.wav')
           .then((res) => (res.ok ? res.arrayBuffer() : null))
           .catch(() => null)
       this.uiClickDecodePromise = rawP
@@ -558,7 +558,7 @@ class RacingAudioEngine {
 
     if (this.hornsLoading) return
     this.hornsLoading = true
-    const urls = ['/audio/car-horn-1.mp3', '/audio/car-horn-2.mp3'] as const
+    const urls = ['/assets/audio/car-horn-1.mp3', '/assets/audio/car-horn-2.mp3'] as const
     urls.forEach((url, idx) => {
       void fetch(url)
         .then((res) => (res.ok ? res.arrayBuffer() : null))
@@ -1204,6 +1204,56 @@ class RacingAudioEngine {
       src.connect(lp).connect(nGain).connect(gate)
       src.start(now)
       src.stop(now + 0.26)
+    }
+  }
+
+  public playExplosion(): void {
+    const ctx = this.ctx
+    const gate = this.activeGateGain
+    if (!ctx || !gate || this.muted) return
+    const now = ctx.currentTime
+
+    // Deep sub-bass boom
+    const subOsc = ctx.createOscillator()
+    subOsc.type = 'triangle'
+    subOsc.frequency.setValueAtTime(98, now)
+    subOsc.frequency.exponentialRampToValueAtTime(22, now + 0.95)
+    const subGain = ctx.createGain()
+    subGain.gain.setValueAtTime(0.75, now)
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 1.0)
+    subOsc.connect(subGain).connect(gate)
+    subOsc.start(now)
+    subOsc.stop(now + 1.05)
+
+    // Wide fireball roar
+    const noiseBuf = this.pinkNoiseBuffer
+    if (noiseBuf) {
+      const roar = ctx.createBufferSource()
+      roar.buffer = noiseBuf
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.setValueAtTime(1650, now)
+      lp.frequency.exponentialRampToValueAtTime(95, now + 1.15)
+      const roarGain = ctx.createGain()
+      roarGain.gain.setValueAtTime(0.7, now)
+      roarGain.gain.exponentialRampToValueAtTime(0.001, now + 1.2)
+      roar.connect(lp).connect(roarGain).connect(gate)
+      roar.start(now)
+      roar.stop(now + 1.25)
+
+      // Secondary debris crackle
+      const crackle = ctx.createBufferSource()
+      crackle.buffer = noiseBuf
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.setValueAtTime(1250, now + 0.08)
+      bp.Q.setValueAtTime(1.4, now + 0.08)
+      const crackleGain = ctx.createGain()
+      crackleGain.gain.setValueAtTime(0.32, now + 0.08)
+      crackleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.72)
+      crackle.connect(bp).connect(crackleGain).connect(gate)
+      crackle.start(now + 0.08)
+      crackle.stop(now + 0.75)
     }
   }
 

@@ -4,6 +4,7 @@ import { Environment, Lightformer, OrbitControls, useGLTF } from '@react-three/d
 import { Box3, Group, Material, Mesh, MeshStandardMaterial } from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import { VEHICLE_BY_ID, type VehicleId } from '../data/vehicles'
+import { applyZignutsNumberPlate, attachZignutsRearGlassLogo } from '../utils/carLicensePlate'
 
 export interface GarageShowroomProps {
   previewVehicleId: VehicleId
@@ -20,7 +21,7 @@ export function GarageShowroom({
   const controlsRef = useRef<OrbitControlsImpl>(null)
   const { camera } = useThree()
 
-  const { clonedScene, groundOffsetY, clonedMats } = useMemo(() => {
+  const { clonedScene, groundOffsetY, clonedMats, clonedGeos } = useMemo(() => {
     const clone = scene.clone(true)
     clone.position.set(0, 0, 0)
     clone.rotation.set(0, 0, 0)
@@ -50,17 +51,27 @@ export function GarageShowroom({
         }
       }
     })
+    matsToDispose.push(...applyZignutsNumberPlate(clone))
+    const rearLogo = attachZignutsRearGlassLogo(clone)
+    matsToDispose.push(...rearLogo.materials)
+    const geosToDispose = rearLogo.geometries
 
     const box = new Box3().setFromObject(clone)
     const offset = Number.isFinite(box.min.y) ? -box.min.y : 0
-    return { clonedScene: clone, groundOffsetY: offset, clonedMats: matsToDispose }
+    return {
+      clonedScene: clone,
+      groundOffsetY: offset,
+      clonedMats: matsToDispose,
+      clonedGeos: geosToDispose,
+    }
   }, [scene, previewColorHex, vehicle.paintMaterial])
 
   useEffect(() => {
     return () => {
       clonedMats.forEach((m) => m.dispose())
+      clonedGeos.forEach((g) => g.dispose())
     }
-  }, [clonedMats])
+  }, [clonedMats, clonedGeos])
 
   useEffect(() => {
     const persp = camera as { fov?: number; updateProjectionMatrix?: () => void }

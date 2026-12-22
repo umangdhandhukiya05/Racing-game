@@ -11,6 +11,7 @@ import {
   type RapierRigidBody,
 } from '@react-three/rapier'
 import {
+  AdditiveBlending,
   AmbientLight,
   Box3,
   BufferAttribute,
@@ -20,6 +21,7 @@ import {
   Color,
   Euler,
   Fog,
+  Group,
   HemisphereLight,
   Material,
   Matrix3,
@@ -31,6 +33,8 @@ import {
   Quaternion,
   RepeatWrapping,
   SRGBColorSpace,
+  Sprite,
+  SpriteMaterial,
   Vector3,
 } from 'three'
 import { SkeletonUtils } from 'three-stdlib'
@@ -94,6 +98,7 @@ const DUSK_SUN_OFFSET: [number, number, number] = [82, 46, 62]
 const DAY_SUN_OFFSET: [number, number, number] = [65, 110, 75]
 import {
   applyCarImpactDamage,
+  charWreckedCar,
   disposeCarDamageRig,
   prepareDamageableCar,
   resetCarDamage,
@@ -131,7 +136,7 @@ function triggerWorldImpactDamage(
   applyCarImpactDamage(rig, _dmgTmpPt, _dmgTmpDir, impactSpeed)
 }
 
-const BIKER_MODEL_URL = '/models/biker_rigged_tpose.glb'
+const BIKER_MODEL_URL = '/assets/models/characters/biker_rigged_tpose.glb'
 export type DrivingCameraMode = 'chase' | 'wide' | 'cockpit'
 const RACE_TOTAL_LAPS = 3
 const RACE_COUNTDOWN_STEP_SEC = 1.1
@@ -1817,12 +1822,369 @@ function SeatedDriver({
   return <primitive object={driverScene} position={seatPosition} scale={seatScale} />
 }
 
+interface CarExplosionState {
+  x: number
+  y: number
+  z: number
+  seq: number
+}
+
+let cachedBlastPlumeTex: CanvasTexture | null = null
+
+function getBlastPlumeTexture(): CanvasTexture {
+  if (cachedBlastPlumeTex) return cachedBlastPlumeTex
+  const canvas = document.createElement('canvas')
+  canvas.width = 128
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    ctx.clearRect(0, 0, 128, 128)
+    // Overlapping organic radial lobes so fire & smoke look wispy, never spherical
+    const puffs = [
+      [64, 64, 56, 0.92],
+      [48, 52, 38, 0.72],
+      [82, 56, 36, 0.72],
+      [56, 80, 38, 0.68],
+      [76, 78, 34, 0.65],
+      [64, 42, 32, 0.6],
+    ]
+    for (const [cx, cy, r, alpha] of puffs) {
+      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, r)
+      g.addColorStop(0, `rgba(255, 255, 255, ${alpha})`)
+      g.addColorStop(0.42, `rgba(255, 255, 255, ${alpha * 0.55})`)
+      g.addColorStop(1, 'rgba(255, 255, 255, 0)')
+      ctx.fillStyle = g
+      ctx.beginPath()
+      ctx.arc(cx, cy, r, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  const tex = new CanvasTexture(canvas)
+  tex.colorSpace = SRGBColorSpace
+  tex.needsUpdate = true
+  cachedBlastPlumeTex = tex
+  return tex
+}
+
+function CarExplosionEffect({
+  explosionRef,
+  playerPosRef,
+  slowMoRef,
+}: {
+  explosionRef: React.RefObject<CarExplosionState>
+  playerPosRef: React.RefObject<{ x: number; y: number; z: number }>
+  slowMoRef: React.RefObject<boolean>
+}) {
+  const groupRef = useRef<Group>(null)
+  const flashRef = useRef<Sprite>(null)
+  const ringRef = useRef<Mesh>(null)
+  const scorchRef = useRef<Mesh>(null)
+  const fireRefs = useRef<Array<Sprite | null>>([])
+  const smokeRefs = useRef<Array<Sprite | null>>([])
+  const wreckFlameRefs = useRef<Array<Sprite | null>>([])
+  const sparkRefs = useRef<Array<Mesh | null>>([])
+  const debrisRefs = useRef<Array<Mesh | null>>([])
+  const activeSeqRef = useRef(0)
+  const ageRef = useRef(99)
+
+  const plumeTex = useMemo(() => getBlastPlumeTexture(), [])
+  const cYellow = useMemo(() => new Color('#fef08a'), [])
+  const cOrange = useMemo(() => new Color('#f97316'), [])
+  const cRed = useMemo(() => new Color('#b91c1c'), [])
+  const cSoot = useMemo(() => new Color('#18181b'), [])
+  const cTmp = useMemo(() => new Color(), [])
+
+  const particles = useMemo(() => {
+    const fire = Array.from({ length: 10 }, (_, i) => {
+      const angle = (i / 10) * Math.PI * 2 + (i % 3) * 0.25
+      const speed = 1.2 + (i % 4) * 0.85
+      return {
+        vx: Math.cos(angle) * speed,
+        vy: 1.9 + (i % 4) * 1.15,
+        vz: Math.sin(angle) * speed,
+        delay: (i % 3) * 0.045,
+        baseScale: 2.2 + (i % 3) * 0.75,
+        rotSpeed: (i % 2 === 0 ? 1 : -1) * (0.8 + (i % 3) * 0.4),
+      }
+    })
+    const smoke = Array.from({ length: 12 }, (_, i) => {
+      const angle = (i / 12) * Math.PI * 2 + 0.35
+      const speed = 0.55 + (i % 3) * 0.45
+      return {
+        vx: Math.cos(angle) * speed + 0.35, // slight wind drift
+        vy: 2.5 + (i % 4) * 0.65,
+        vz: Math.sin(angle) * speed,
+        delay: 0.06 + i * 0.07,
+        baseScale: 2.6 + (i % 4) * 0.8,
+        rotSpeed: (i % 2 === 0 ? 1 : -1) * (0.45 + (i % 3) * 0.2),
+      }
+    })
+    const sparks = Array.from({ length: 14 }, (_, i) => {
+      const angle = (i / 14) * Math.PI * 2 + (i % 3) * 0.18
+      const hSpeed = 6.5 + (i % 5) * 2.4
+      return {
+        vx: Math.cos(angle) * hSpeed,
+        vy: 4.5 + (i % 4) * 2.1,
+        vz: Math.sin(angle) * hSpeed,
+      }
+    })
+    const debris = Array.from({ length: 8 }, (_, i) => {
+      const angle = (i / 8) * Math.PI * 2 + 0.25
+      const hSpeed = 3.8 + (i % 4) * 1.6
+      return {
+        vx: Math.cos(angle) * hSpeed,
+        vy: 5.2 + (i % 3) * 1.7,
+        vz: Math.sin(angle) * hSpeed,
+        rx: ((i % 4) - 1.5) * 4.2,
+        ry: ((i % 3) - 1) * 4.8,
+        scale: 0.14 + (i % 2) * 0.06,
+      }
+    })
+    return { fire, smoke, sparks, debris }
+  }, [])
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05)
+    const state = explosionRef.current
+    const grp = groupRef.current
+    if (!grp) return
+
+    if (state.seq !== activeSeqRef.current) {
+      activeSeqRef.current = state.seq
+      ageRef.current = 0
+      grp.visible = true
+    }
+
+    if (ageRef.current > 4.5) {
+      grp.visible = false
+      return
+    }
+
+    const p = playerPosRef.current
+    grp.position.set(p.x, p.y + 0.35, p.z)
+
+    const timeScale = slowMoRef.current && ageRef.current < 1.25 ? 0.32 : 1
+    ageRef.current += dt * timeScale
+    const t = ageRef.current
+
+    // Initial intense detonation flash
+    if (flashRef.current) {
+      const ft = Math.min(1, t / 0.26)
+      flashRef.current.visible = t < 0.28
+      const s = 2.4 + ft * 6.5
+      flashRef.current.scale.set(s, s, 1)
+      ;(flashRef.current.material as SpriteMaterial).opacity = Math.max(0, 1 - ft)
+    }
+
+    // Asphalt shockwave & scorch mark
+    if (ringRef.current) {
+      const rt = Math.min(1, t / 0.58)
+      ringRef.current.visible = t < 0.62
+      ringRef.current.scale.setScalar(0.8 + rt * 10.5)
+      ;(ringRef.current.material as Material).opacity = Math.max(0, 0.65 * (1 - rt))
+    }
+    if (scorchRef.current) {
+      const st = Math.min(1, t / 0.35)
+      scorchRef.current.scale.setScalar(1.2 + st * 2.6)
+      ;(scorchRef.current.material as Material).opacity = Math.min(0.62, st * 0.62)
+    }
+
+    // Turbulent fireball plumes shifting yellow -> orange -> crimson -> soot
+    for (let i = 0; i < particles.fire.length; i++) {
+      const sp = fireRefs.current[i]
+      if (!sp) continue
+      const f = particles.fire[i]
+      const ft = Math.max(0, t - f.delay)
+      const norm = Math.min(1, ft / 1.05)
+      sp.visible = ft > 0 && ft < 1.12
+      const drag = 1 - norm * 0.5
+      sp.position.set(f.vx * ft * drag, f.vy * ft * drag, f.vz * ft * drag)
+      const s = (0.7 + Math.sin(norm * Math.PI * 0.72) * f.baseScale) * 1.15
+      sp.scale.set(s, s, 1)
+      const mat = sp.material as SpriteMaterial
+      mat.rotation = f.rotSpeed * ft
+      if (norm < 0.28) {
+        cTmp.lerpColors(cYellow, cOrange, norm / 0.28)
+      } else if (norm < 0.65) {
+        cTmp.lerpColors(cOrange, cRed, (norm - 0.28) / 0.37)
+      } else {
+        cTmp.lerpColors(cRed, cSoot, (norm - 0.65) / 0.35)
+      }
+      mat.color.copy(cTmp)
+      mat.opacity = Math.max(0, 0.92 * (1 - norm))
+    }
+
+    // Billowing dark smoke column
+    for (let i = 0; i < particles.smoke.length; i++) {
+      const sp = smokeRefs.current[i]
+      if (!sp) continue
+      const sCfg = particles.smoke[i]
+      const st = Math.max(0, t - sCfg.delay)
+      const norm = Math.min(1, st / 3.4)
+      sp.visible = st > 0 && st < 3.6
+      sp.position.set(sCfg.vx * st * 0.75, 0.4 + sCfg.vy * st * 0.85, sCfg.vz * st * 0.75)
+      const sc = 1.1 + norm * sCfg.baseScale
+      sp.scale.set(sc, sc, 1)
+      const mat = sp.material as SpriteMaterial
+      mat.rotation = sCfg.rotSpeed * st
+      mat.opacity = Math.max(0, 0.66 * Math.sin(Math.min(1, norm * 3.5) * (Math.PI * 0.5)) * (1 - norm))
+    }
+
+    // Persistent flickering wreck engine fire
+    for (let i = 0; i < 3; i++) {
+      const wf = wreckFlameRefs.current[i]
+      if (!wf) continue
+      wf.visible = t > 0.25 && t < 4.4
+      const phase = (t * 2.1 + i * 0.33) % 1
+      wf.position.set((i - 1) * 0.45, 0.25 + phase * 1.15, (i === 1 ? 0.3 : -0.2))
+      const sc = 1.05 + Math.sin(phase * Math.PI) * 0.75
+      wf.scale.set(sc, sc * 1.25, 1)
+      const mat = wf.material as SpriteMaterial
+      mat.rotation = t * (i % 2 === 0 ? 1.2 : -1.2)
+      mat.opacity = Math.max(0, 0.75 * (1 - phase) * Math.min(1, (4.4 - t) * 1.2))
+    }
+
+    // Velocity-aligned glowing spark streaks
+    for (let i = 0; i < particles.sparks.length; i++) {
+      const m = sparkRefs.current[i]
+      if (!m) continue
+      const sk = particles.sparks[i]
+      m.visible = t < 0.85
+      const g = 16
+      const vx = sk.vx * Math.exp(-1.1 * t)
+      const vy = sk.vy - g * t
+      const vz = sk.vz * Math.exp(-1.1 * t)
+      let y = 0.3 + sk.vy * t - 0.5 * g * t * t
+      if (y < -0.2) y = -0.2 + Math.abs(y + 0.2) * 0.3
+      m.position.set(sk.vx * t * 0.85, y, sk.vz * t * 0.85)
+      m.lookAt(m.position.x + vx, m.position.y + vy, m.position.z + vz)
+      m.scale.set(0.04, 0.04, Math.max(0.12, Math.hypot(vx, vy, vz) * 0.055))
+    }
+
+    // Dark charred metal debris fragments
+    for (let i = 0; i < particles.debris.length; i++) {
+      const m = debrisRefs.current[i]
+      if (!m) continue
+      const d = particles.debris[i]
+      m.visible = t < 2.0
+      const g = 14.5
+      let y = 0.3 + d.vy * t - 0.5 * g * t * t
+      if (y < -0.2) y = -0.2 + Math.abs(y + 0.2) * 0.3
+      m.position.set(d.vx * t * 0.8, y, d.vz * t * 0.8)
+      m.rotation.set(d.rx * t, d.ry * t, d.rx * 0.5 * t)
+      m.scale.setScalar(d.scale * Math.max(0.25, 1 - t / 2.2))
+    }
+  })
+
+  return (
+    <group ref={groupRef} visible={false}>
+      <mesh ref={scorchRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.28, 0]}>
+        <circleGeometry args={[1.0, 24]} />
+        <meshBasicMaterial color="#09090b" transparent opacity={0.6} depthWrite={false} />
+      </mesh>
+      <mesh ref={ringRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.24, 0]}>
+        <ringGeometry args={[0.78, 1.0, 28]} />
+        <meshBasicMaterial
+          color="#fed7aa"
+          transparent
+          opacity={0.65}
+          blending={AdditiveBlending}
+          depthWrite={false}
+        />
+      </mesh>
+      <sprite ref={flashRef}>
+        <spriteMaterial
+          map={plumeTex}
+          color="#fffbeb"
+          transparent
+          opacity={1}
+          blending={AdditiveBlending}
+          depthWrite={false}
+        />
+      </sprite>
+      {particles.fire.map((_, idx) => (
+        <sprite
+          key={`f-${idx}`}
+          ref={(el) => {
+            fireRefs.current[idx] = el
+          }}
+        >
+          <spriteMaterial
+            map={plumeTex}
+            color="#f97316"
+            transparent
+            opacity={0.9}
+            blending={AdditiveBlending}
+            depthWrite={false}
+          />
+        </sprite>
+      ))}
+      {particles.smoke.map((_, idx) => (
+        <sprite
+          key={`s-${idx}`}
+          ref={(el) => {
+            smokeRefs.current[idx] = el
+          }}
+        >
+          <spriteMaterial
+            map={plumeTex}
+            color={idx % 2 === 0 ? '#18181b' : '#27272a'}
+            transparent
+            opacity={0.66}
+            depthWrite={false}
+          />
+        </sprite>
+      ))}
+      {[0, 1, 2].map((idx) => (
+        <sprite
+          key={`wf-${idx}`}
+          ref={(el) => {
+            wreckFlameRefs.current[idx] = el
+          }}
+        >
+          <spriteMaterial
+            map={plumeTex}
+            color={idx === 1 ? '#fb923c' : '#ef4444'}
+            transparent
+            opacity={0.75}
+            blending={AdditiveBlending}
+            depthWrite={false}
+          />
+        </sprite>
+      ))}
+      {particles.sparks.map((_, idx) => (
+        <mesh
+          key={`sk-${idx}`}
+          ref={(el) => {
+            sparkRefs.current[idx] = el
+          }}
+        >
+          <boxGeometry args={[1, 1, 1]} />
+          <meshBasicMaterial color="#fde047" blending={AdditiveBlending} transparent opacity={0.95} />
+        </mesh>
+      ))}
+      {particles.debris.map((_, idx) => (
+        <mesh
+          key={`d-${idx}`}
+          ref={(el) => {
+            debrisRefs.current[idx] = el
+          }}
+        >
+          <boxGeometry args={[1, 0.35, 1.3]} />
+          <meshBasicMaterial color="#1c1917" />
+        </mesh>
+      ))}
+    </group>
+  )
+}
+
 interface HeroDriveVehicleProps {
   track: TrackConfig
   vehicleId: VehicleId
   playerPaintHex?: string | null
   selectedMode: GameModeId
   started: boolean
+  paused?: boolean
   raceSessionId: number
   cameraMode: DrivingCameraMode
   onCycleCamera: () => void
@@ -1836,6 +2198,8 @@ interface HeroDriveVehicleProps {
   trafficStatesRef: React.RefObject<TrafficRuntimeState[]>
   racePausedRef: React.RefObject<boolean>
   sparkQueueRef: React.RefObject<SparkBurstRequest[]>
+  explosionRef: React.RefObject<CarExplosionState>
+  wreckSlowMoRef: React.RefObject<boolean>
   pendingPoleSmashRef: React.RefObject<
     Array<{ kind: StreetPoleKind; pos: [number, number, number]; speed: number }>
   >
@@ -1852,6 +2216,7 @@ function HeroDriveVehicle({
   playerPaintHex = null,
   selectedMode,
   started,
+  paused = false,
   raceSessionId,
   cameraMode,
   onCycleCamera,
@@ -1865,6 +2230,8 @@ function HeroDriveVehicle({
   trafficStatesRef,
   racePausedRef,
   sparkQueueRef,
+  explosionRef,
+  wreckSlowMoRef,
   pendingPoleSmashRef,
   sunLightRef,
   sunTarget,
@@ -2016,6 +2383,8 @@ function HeroDriveVehicle({
   const reversingActiveRef = useRef(false)
   const nitroTailRef = useRef<{ active: boolean; strength: number }>({ active: false, strength: 0 })
   const keysRef = useRef<Record<string, boolean>>({})
+  const lastDamageTimeRef = useRef(-10)
+  const wreckElapsedRef = useRef(0)
   const modeTrackerRef = useRef({
     elapsed: 0,
     distanceMeters: 0,
@@ -2029,6 +2398,8 @@ function HeroDriveVehicle({
     bannerSeq: 0,
     lastEmitTime: 0,
     raceFinished: false,
+    damagePct: 0,
+    carWrecked: false,
     finishTimeSec: null as number | null,
     bestFinishPos: 1,
   })
@@ -2049,6 +2420,8 @@ function HeroDriveVehicle({
   const cockpitSuspQuat = useMemo(() => new Quaternion(), [])
   const startedRef = useRef(started)
   startedRef.current = started
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
   const onCycleCameraRef = useRef(onCycleCamera)
   onCycleCameraRef.current = onCycleCamera
 
@@ -2073,6 +2446,12 @@ function HeroDriveVehicle({
   // Sync initial pose when toggling between cinematic autopilot and playable drive
   useEffect(() => {
     if (!started) {
+      resetCarDamage(damageRig)
+      wreckSlowMoRef.current = false
+      wreckElapsedRef.current = 0
+      modeTrackerRef.current.carWrecked = false
+      modeTrackerRef.current.damagePct = 0
+      modeTrackerRef.current.raceFinished = false
       racingAudio.setDrivingActive(false)
       shotTimerRef.current = 0
       rpmRef.current = 2.4
@@ -2128,6 +2507,8 @@ function HeroDriveVehicle({
           bannerSeq: 0,
           lastEmitTime: -1,
           raceFinished: false,
+          damagePct: 0,
+          carWrecked: false,
           finishTimeSec: null,
           bestFinishPos: 5,
         }
@@ -2144,6 +2525,8 @@ function HeroDriveVehicle({
           bannerText: null,
           bannerSeq: 0,
           raceFinished: false,
+          damagePct: 0,
+          carWrecked: false,
           bestCombo: 1,
           standings: [],
         })
@@ -2169,6 +2552,8 @@ function HeroDriveVehicle({
           bannerSeq: 1,
           lastEmitTime: -1,
           raceFinished: false,
+          damagePct: 0,
+          carWrecked: false,
           finishTimeSec: null,
           bestFinishPos: 1,
         }
@@ -2185,12 +2570,17 @@ function HeroDriveVehicle({
           bannerText: modeTrackerRef.current.bannerText,
           bannerSeq: modeTrackerRef.current.bannerSeq,
           raceFinished: false,
+          damagePct: 0,
+          carWrecked: false,
           bestCombo: 1,
           standings: [],
         })
       }
       // Reset ramp & stunt state on mode start or race restart
       needsGridSnapRef.current = selectedMode === 'race'
+      lastDamageTimeRef.current = -10
+      wreckElapsedRef.current = 0
+      wreckSlowMoRef.current = false
       if (bodyRef.current && selectedMode === 'race') {
         const rb = bodyRef.current
         const p = poseRef.current
@@ -2277,7 +2667,14 @@ function HeroDriveVehicle({
     const trackCurve = trackCurveRef.current
     if (!trackCurve) return
 
-    const dt = Math.min(0.05, rawDelta)
+    if (startedRef.current && pausedRef.current) {
+      racingAudio.setDrivingActive(false)
+      return
+    }
+
+    const rawDt = Math.min(0.05, rawDelta)
+    wreckSlowMoRef.current = modeTrackerRef.current.carWrecked
+    const dt = modeTrackerRef.current.carWrecked ? rawDt * 0.28 : rawDt
     let targetRoll = 0
     let targetPitch = 0
     let driftIntensity = 0
@@ -2667,7 +3064,11 @@ function HeroDriveVehicle({
 
       // Multi-band torque curve + calibrated quadratic aero drag equilibrium per vehicle tier
       const airborneNow = isAirborneRef.current
-      const maxForward = dynamics.maxForwardMs
+      const wrongSideSpeedScale =
+        selectedMode === 'wrong-side'
+          ? 0.58 + 0.42 * Math.min(1, tracker.elapsed / 42)
+          : 1
+      const maxForward = dynamics.maxForwardMs * wrongSideSpeedScale
       const activeMaxForward = maxForward + nitroStep.topSpeedBonusMs
       const maxReverse = dynamics.maxReverseMs
       let accelInput = 0
@@ -3244,6 +3645,8 @@ function HeroDriveVehicle({
           bannerText: tracker.bannerText,
           bannerSeq: tracker.bannerSeq,
           raceFinished: tracker.raceFinished,
+          damagePct: tracker.damagePct,
+          carWrecked: tracker.carWrecked,
           bestCombo: comboStateRef.current.bestCombo,
           standings: standingsList,
         })
@@ -3382,7 +3785,26 @@ function HeroDriveVehicle({
         persp.updateProjectionMatrix?.()
       }
 
-      if (selectedMode === 'race' && countdownNum > 0) {
+      if (tracker.carWrecked) {
+        wreckElapsedRef.current += rawDt
+        const wt = wreckElapsedRef.current
+        const orbitAngle = headingRef.current + Math.PI * 0.72 + wt * 0.42
+        const radius = 6.0 + Math.min(4.0, wt * 1.35)
+        const height = 2.2 + Math.min(2.6, wt * 0.9)
+        scratchCamPos.set(
+          scratchPos.x + Math.sin(orbitAngle) * radius,
+          scratchPos.y + height,
+          scratchPos.z + Math.cos(orbitAngle) * radius,
+        )
+        scratchLookTarget.set(scratchPos.x, scratchPos.y + 0.65, scratchPos.z)
+        state.camera.position.lerp(scratchCamPos, 1 - Math.exp(-4.5 * rawDt))
+        smoothLookRef.current.lerp(scratchLookTarget, 1 - Math.exp(-6.5 * rawDt))
+        state.camera.lookAt(smoothLookRef.current)
+        if (persp.fov !== undefined && Math.abs(persp.fov - 56) > 0.2) {
+          persp.fov += (56 - persp.fov) * (1 - Math.exp(-4 * rawDt))
+          persp.updateProjectionMatrix?.()
+        }
+      } else if (selectedMode === 'race' && countdownNum > 0) {
         // Panoramic grid flyby showcasing all 5 lined-up racers during 1 - 2 - 3 countdown
         const p = Math.min(1, tracker.elapsed / RACE_COUNTDOWN_TOTAL_SEC)
         const camGridT = getGridProgressSlots(trackCurve.getLength(), track).camMid
@@ -3708,6 +4130,59 @@ function HeroDriveVehicle({
           const speedNow = Math.hypot(velXZRef.current.x, velXZRef.current.z)
           const now = performance.now() / 1000
 
+          const applyPlayerDamage = (rawDelta: number, blastPos: { x: number; y: number; z: number }) => {
+            if (selectedMode === 'race') return
+            const tracker = modeTrackerRef.current
+            if (tracker.carWrecked || tracker.raceFinished) return
+            if (now - lastDamageTimeRef.current < 0.35) return
+            const dmgAdd = Math.max(1, Math.round(rawDelta))
+            lastDamageTimeRef.current = now
+            tracker.damagePct = Math.min(100, tracker.damagePct + dmgAdd)
+            if (tracker.damagePct >= 100) {
+              tracker.carWrecked = true
+              tracker.raceFinished = true
+              tracker.finishTimeSec = tracker.elapsed
+              tracker.bannerText = 'CAR DESTROYED!'
+              tracker.bannerTimer = 2.2
+              tracker.bannerSeq += 1
+              impactShakeRef.current = Math.max(impactShakeRef.current, 0.48)
+              explosionRef.current = {
+                x: blastPos.x,
+                y: blastPos.y,
+                z: blastPos.z,
+                seq: explosionRef.current.seq + 1,
+              }
+              charWreckedCar(damageRig)
+              racingAudio.playExplosion()
+              if (bodyRef.current) {
+                const curV = bodyRef.current.linvel()
+                bodyRef.current.setLinvel(
+                  { x: curV.x * 0.15, y: 2.6, z: curV.z * 0.15 },
+                  true,
+                )
+                bodyRef.current.setAngvel({ x: 0.45, y: 1.4, z: -0.35 }, true)
+              }
+            }
+            onModeHudChange({
+              countdown: 0,
+              lap: tracker.lap,
+              totalLaps: RACE_TOTAL_LAPS,
+              position: tracker.bestFinishPos,
+              totalRacers: 1,
+              score: tracker.score,
+              nearMisses: tracker.nearMisses,
+              distanceKm: tracker.distanceMeters / 1000,
+              elapsedSec: tracker.finishTimeSec ?? tracker.elapsed,
+              bannerText: tracker.bannerText,
+              bannerSeq: tracker.bannerSeq,
+              raceFinished: tracker.raceFinished,
+              damagePct: tracker.damagePct,
+              carWrecked: tracker.carWrecked,
+              bestCombo: comboStateRef.current.bestCombo,
+              standings: [],
+            })
+          }
+
           if (isCarCrash && otherBody) {
             // Two-car accident: preserve driving momentum and laterally deflect smoothly out of contact
             const pPos = bodyRef.current ? bodyRef.current.translation() : poseRef.current
@@ -3771,6 +4246,20 @@ function HeroDriveVehicle({
               if (damageRig.glassStage > prevGlassStage) {
                 racingAudio.playGlassCrack(damageRig.glassStage === 2)
               }
+              const botId = otherName.slice('traffic-car-'.length)
+              const botState = trafficStatesRef.current.find((t) => t && t.id === botId)
+              const otherVel = botState
+                ? { x: botState.vx, z: botState.vz }
+                : otherBody.linvel()
+              const relSpeed = Math.hypot(
+                velXZRef.current.x - otherVel.x,
+                velXZRef.current.z - otherVel.z,
+              )
+              const crashDamage = Math.min(
+                48,
+                Math.max(6, relSpeed * (0.45 + 0.55 * impactAlignment) * 0.72),
+              )
+              applyPlayerDamage(crashDamage, pPos)
               if (speedNow > 11 && breakComboOnCrash(comboStateRef.current)) {
                 modeTrackerRef.current.bannerText = 'COMBO LOST!'
                 modeTrackerRef.current.bannerTimer = 0.85
@@ -3843,6 +4332,10 @@ function HeroDriveVehicle({
             if (damageRig.glassStage > prevGlassStage) {
               racingAudio.playGlassCrack(damageRig.glassStage === 2)
             }
+            if (speedNow > 7) {
+              const wallDamage = Math.min(28, Math.max(3, (speedNow - 5) * 0.55))
+              applyPlayerDamage(wallDamage, curPos)
+            }
             if (speedNow > 11 && breakComboOnCrash(comboStateRef.current)) {
               modeTrackerRef.current.bannerText = 'COMBO LOST!'
               modeTrackerRef.current.bannerTimer = 0.85
@@ -3905,7 +4398,11 @@ export interface TrafficRuntimeState {
   colorHex: string
   x: number
   z: number
+  vx: number
+  vz: number
   latOffset: number
+  curveT: number
+  speed: number
   lap: number
   totalProgress: number
   finished: boolean
@@ -3927,6 +4424,7 @@ interface TrafficCarSpec {
   direction: 1 | -1
   weaveAmp?: number
   isRaceBot?: boolean
+  isWrongSide?: boolean
   raceProfile?: RaceBotPaceProfile
 }
 
@@ -3936,6 +4434,8 @@ interface TrafficCarProps extends TrafficCarSpec {
   trackCurveRef: React.RefObject<CatmullRomCurve3 | null>
   trafficStatesRef: React.RefObject<TrafficRuntimeState[]>
   racePausedRef: React.RefObject<boolean>
+  userPausedRef: React.RefObject<boolean>
+  wreckSlowMoRef: React.RefObject<boolean>
   playerProgressRef: React.RefObject<number>
 }
 
@@ -3952,12 +4452,15 @@ function TrafficCar({
   direction,
   weaveAmp = 0,
   isRaceBot = false,
+  isWrongSide = false,
   raceProfile,
   startLineT,
   slotIndex,
   trackCurveRef,
   trafficStatesRef,
   racePausedRef,
+  userPausedRef,
+  wreckSlowMoRef,
   playerProgressRef,
 }: TrafficCarProps) {
   const { rapier, world } = useRapier()
@@ -3993,6 +4496,7 @@ function TrafficCar({
   const hitSpeedBoostRef = useRef(0)
   const lastBotHitAtRef = useRef(-10)
   const aiLaneOffsetRef = useRef(lateralOffset)
+  const desiredLaneRef = useRef(lateralOffset)
   const aiNitroTimerRef = useRef(0)
   const aiNitroCooldownRef = useRef(2.8 + slotIndex * 1.4)
   const botNitroTailRef = useRef<{ active: boolean; strength: number }>({
@@ -4017,6 +4521,13 @@ function TrafficCar({
       accentHex: accentColor,
     })
     const clone = rig.rootScene
+    if (!isRaceBot) {
+      clone.traverse((obj) => {
+        if (obj instanceof Mesh) {
+          obj.castShadow = false
+        }
+      })
+    }
     const botLights = buildVehicleLightsRig(clone, rig.clonedMaterials)
     updateVehicleLightsMaterials(botLights, {
       braking: false,
@@ -4061,6 +4572,7 @@ function TrafficCar({
 
   const botBrakeRef = useRef(false)
   const botRevRef = useRef(false)
+  const avoidCooldownRef = useRef((slotIndex % 6) * 0.03)
 
   useEffect(() => {
     return () => {
@@ -4092,7 +4604,8 @@ function TrafficCar({
     const curve = trackCurveRef.current
     if (!rb || !curve) return
 
-    const dt = Math.min(0.05, rawDelta)
+    const dt = Math.min(0.05, rawDelta) * (wreckSlowMoRef.current ? 0.25 : 1)
+    if (userPausedRef.current) return
     const paused = racePausedRef.current
     if (paused) {
       raceClockRef.current = 0
@@ -4161,7 +4674,11 @@ function TrafficCar({
         colorHex: paintColor,
         x: scratchPos.x,
         z: scratchPos.z,
+        vx: 0,
+        vz: 0,
         latOffset: lateralOffset,
+        curveT: initialProgress,
+        speed: 0,
         lap: lapRef.current,
         totalProgress: cumulativeProgressRef.current,
         finished: finishedRef.current,
@@ -4260,17 +4777,76 @@ function TrafficCar({
     hitSpeedBoostRef.current *= Math.exp(-1.9 * dt)
 
     const baseStraight = raceProfile ? raceProfile.straightSpeedMs : speed
-    const desiredCruisingSpeed = finishedRef.current
+    const wrongSideComplexity = isWrongSide ? Math.min(1.4, raceClockRef.current / 35) : 0
+    const effectiveStraight = isWrongSide
+      ? baseStraight * (0.82 + 0.34 * wrongSideComplexity)
+      : baseStraight
+    let desiredCruisingSpeed = finishedRef.current
       ? !curve.closed && prevT >= 0.992
         ? 0
         : 24
       : Math.max(
           15,
           Math.min(
-            baseStraight + paceOffset + aiNitroBonus + hitSpeedBoostRef.current,
+            effectiveStraight + paceOffset + aiNitroBonus + hitSpeedBoostRef.current,
             cornerSpeedLimit + hitSpeedBoostRef.current * 0.5,
           ),
         )
+
+    // Non-race traffic avoidance & lane pacing (throttled & allocation-free)
+    if (!isRaceBot && !paused) {
+      avoidCooldownRef.current -= dt
+      const allBots = trafficStatesRef.current
+      const allowedLanes = isWrongSide
+        ? [-3.6, 0, 3.6]
+        : direction < 0
+          ? [-4.8, -1.8]
+          : [1.8, 4.8]
+
+      for (let i = 0; i < allBots.length; i++) {
+        const other = allBots[i]
+        if (!other || other.id === id) continue
+        if (Boolean(other.oncoming) !== (direction < 0)) continue
+
+        let dtAhead = (other.curveT - prevT) * direction
+        if (dtAhead < 0) dtAhead += 1
+        if (dtAhead > 0.5) dtAhead -= 1
+        const aheadM = dtAhead * curveLen
+
+        if (aheadM > 0 && aheadM < 28 && Math.abs(other.latOffset - desiredLaneRef.current) < 2.2) {
+          let switched = false
+          if (avoidCooldownRef.current <= 0) {
+            avoidCooldownRef.current = 0.2
+            for (let li = 0; li < allowedLanes.length; li++) {
+              const cand = allowedLanes[li]
+              if (Math.abs(cand - desiredLaneRef.current) <= 1.2) continue
+              let blocked = false
+              for (let bi = 0; bi < allBots.length; bi++) {
+                const b = allBots[bi]
+                if (!b || b.id === id || Boolean(b.oncoming) !== (direction < 0)) continue
+                let dtSep = Math.abs(b.curveT - prevT)
+                if (dtSep > 0.5) dtSep = 1 - dtSep
+                if (dtSep * curveLen < 22 && Math.abs(b.latOffset - cand) < 2.2) {
+                  blocked = true
+                  break
+                }
+              }
+              if (!blocked) {
+                desiredLaneRef.current = cand
+                switched = true
+                break
+              }
+            }
+          }
+          if (!switched) {
+            const followCap =
+              aheadM < 11 ? Math.max(0, other.speed * 0.45) : Math.max(6, other.speed * (aheadM / 22))
+            desiredCruisingSpeed = Math.min(desiredCruisingSpeed, followCap)
+          }
+          break
+        }
+      }
+    }
 
     const targetBotSpeed = paused ? 0 : desiredCruisingSpeed
     const prevBotSpeed = currentSpeedRef.current
@@ -4298,6 +4874,7 @@ function TrafficCar({
     const nextT = curve.closed
       ? ((rawNextT % 1) + 1) % 1
       : Math.max(0, Math.min(0.996, rawNextT))
+
     progressRef.current = nextT
 
     if (direction === 1) {
@@ -4360,7 +4937,8 @@ function TrafficCar({
       targetLane = Math.max(-3.6, Math.min(3.6, targetLane))
       aiLaneOffsetRef.current += (targetLane - aiLaneOffsetRef.current) * (1 - Math.exp(-2.8 * dt))
     } else if (!isRaceBot && !paused) {
-      aiLaneOffsetRef.current += (targetLane - aiLaneOffsetRef.current) * (1 - Math.exp(-2.8 * dt))
+      aiLaneOffsetRef.current +=
+        (desiredLaneRef.current - aiLaneOffsetRef.current) * (1 - Math.exp(-3.2 * dt))
     } else {
       aiLaneOffsetRef.current = lateralOffset
     }
@@ -4381,27 +4959,33 @@ function TrafficCar({
     }
     const botYaw = smoothYawRef.current + hitYawOffsetRef.current
 
-    // Track drivable road, sidewalk & ramp elevation so bots cleanly climb curbs/ramps
+    // Track drivable road elevation; use full 6-ray ground sampling only for race bots
     const fwdX = Math.sin(botYaw)
     const fwdZ = Math.cos(botYaw)
-    const leftXBot = Math.cos(botYaw)
-    const leftZBot = -Math.sin(botYaw)
-    const botGround = sampleVehicleGroundSurface(
-      world,
-      rapier,
-      rb,
-      scratchPos.x,
-      scratchPos.z,
-      botYRef.current,
-      fwdX,
-      fwdZ,
-      leftXBot,
-      leftZBot,
-    )
-    const frontGY = botGround.frontY > -900 ? botGround.frontY : 0.1
-    const rearGY = botGround.rearY > -900 ? botGround.rearY : 0.1
-    const supportY = botGround.hasHit ? botGround.physicsSupportY : 0.1
-    const onBotRamp = botGround.onRamp
+    let supportY = scratchPos.y
+    let frontGY = scratchPos.y
+    let rearGY = scratchPos.y
+    let onBotRamp = false
+    if (isRaceBot) {
+      const leftXBot = Math.cos(botYaw)
+      const leftZBot = -Math.sin(botYaw)
+      const botGround = sampleVehicleGroundSurface(
+        world,
+        rapier,
+        rb,
+        scratchPos.x,
+        scratchPos.z,
+        botYRef.current,
+        fwdX,
+        fwdZ,
+        leftXBot,
+        leftZBot,
+      )
+      frontGY = botGround.frontY > -900 ? botGround.frontY : 0.1
+      rearGY = botGround.rearY > -900 ? botGround.rearY : 0.1
+      supportY = botGround.hasHit ? botGround.physicsSupportY : 0.1
+      onBotRamp = botGround.onRamp
+    }
 
     if (botYRef.current <= supportY + 0.04 && botVyRef.current <= 0.4) {
       botYRef.current = supportY
@@ -4493,7 +5077,11 @@ function TrafficCar({
       colorHex: paintColor,
       x: scratchPos.x,
       z: scratchPos.z,
+      vx: fwdX * currentSpeedRef.current,
+      vz: fwdZ * currentSpeedRef.current,
       latOffset: aiLaneOffsetRef.current,
+      curveT: nextT,
+      speed: currentSpeedRef.current,
       lap: lapRef.current,
       totalProgress: cumulativeProgressRef.current,
       finished: finishedRef.current,
@@ -4594,9 +5182,15 @@ function TrafficCar({
           }
         }}
       >
-        <ConvexHullCollider args={[hulls.lower]} />
-        <ConvexHullCollider args={[hulls.mid]} />
-        <ConvexHullCollider args={[hulls.upper]} />
+        {isRaceBot ? (
+          <>
+            <ConvexHullCollider args={[hulls.lower]} />
+            <ConvexHullCollider args={[hulls.mid]} />
+            <ConvexHullCollider args={[hulls.upper]} />
+          </>
+        ) : (
+          <CuboidCollider args={[0.95, 0.65, 2.25]} position={[0, 0.75, 0]} />
+        )}
       </RigidBody>
     </>
   )
@@ -4611,6 +5205,8 @@ interface ModeTrafficVehiclesProps {
   trackCurveRef: React.RefObject<CatmullRomCurve3 | null>
   trafficStatesRef: React.RefObject<TrafficRuntimeState[]>
   racePausedRef: React.RefObject<boolean>
+  userPausedRef: React.RefObject<boolean>
+  wreckSlowMoRef: React.RefObject<boolean>
   playerProgressRef: React.RefObject<number>
 }
 
@@ -4623,6 +5219,8 @@ function ModeTrafficVehicles({
   trackCurveRef,
   trafficStatesRef,
   racePausedRef,
+  userPausedRef,
+  wreckSlowMoRef,
   playerProgressRef,
 }: ModeTrafficVehiclesProps) {
   const specs = useMemo<TrafficCarSpec[]>(() => {
@@ -4686,8 +5284,9 @@ function ModeTrafficVehicles({
     const pickSwatch = (idx: number) => shuffledColors[idx % shuffledColors.length]
 
     if (mode === 'wrong-side') {
-      const lanes = [-3.4, 0, 3.4, -2.6, 2.6, -0.4, 3.2, -3.1]
-      return lanes.map((lane, idx) => {
+      const lanes = [-3.6, 0, 3.6]
+      const total = 10
+      return Array.from({ length: total }, (_, idx) => {
         const cfg = pickCar(idx)
         const swatch = pickSwatch(idx)
         return {
@@ -4697,16 +5296,20 @@ function ModeTrafficVehicles({
           url: cfg.modelUrl,
           paintColor: swatch.hex,
           accentColor: swatch.accentHex,
-          initialProgress: (startT + 0.08 + idx * 0.115) % 1,
-          lateralOffset: lane,
-          speed: 25 + (idx % 4) * 2.8,
+          initialProgress: (startT + 0.05 + idx / total) % 1,
+          lateralOffset: lanes[idx % lanes.length],
+          speed: 23 + (idx % 4) * 2.5,
           direction: -1,
+          isWrongSide: true,
         }
       })
     }
 
-    // traffic-rush: dense multi-lane highway traffic
-    return Array.from({ length: 10 }, (_, idx) => {
+    // traffic-rush: continuous multi-lane highway traffic on Tunnel Hairpin (separated by direction)
+    const oncomingLanes = [-4.8, -1.8]
+    const forwardLanes = [1.8, 4.8]
+    const total = 12
+    return Array.from({ length: total }, (_, idx) => {
       const oncoming = idx % 3 === 0
       const cfg = pickCar(idx)
       const swatch = pickSwatch(idx)
@@ -4717,9 +5320,11 @@ function ModeTrafficVehicles({
         url: cfg.modelUrl,
         paintColor: swatch.hex,
         accentColor: swatch.accentHex,
-        initialProgress: (startT + 0.05 + idx * 0.092) % 1,
-        lateralOffset: oncoming ? -3.4 : idx % 2 === 0 ? 3.3 : 0.2,
-        speed: oncoming ? 26 + (idx % 2) * 3 : 18 + (idx % 3) * 3.2,
+        initialProgress: (startT + 0.03 + idx / total) % 1,
+        lateralOffset: oncoming
+          ? oncomingLanes[idx % oncomingLanes.length]
+          : forwardLanes[idx % forwardLanes.length],
+        speed: oncoming ? 26 + (idx % 3) * 2.5 : 19 + (idx % 4) * 2.6,
         direction: oncoming ? -1 : 1,
       }
     })
@@ -4743,6 +5348,8 @@ function ModeTrafficVehicles({
           trackCurveRef={trackCurveRef}
           trafficStatesRef={trafficStatesRef}
           racePausedRef={racePausedRef}
+          userPausedRef={userPausedRef}
+          wreckSlowMoRef={wreckSlowMoRef}
           playerProgressRef={playerProgressRef}
         />
       ))}
@@ -4846,6 +5453,7 @@ export interface GameSceneProps {
   playerPaintHex?: string | null
   selectedMode: GameModeId
   started: boolean
+  paused?: boolean
   raceSessionId: number
   cameraMode: DrivingCameraMode
   onCycleCamera: () => void
@@ -4861,6 +5469,7 @@ export const GameScene = memo(function GameScene({
   playerPaintHex = null,
   selectedMode,
   started,
+  paused = false,
   raceSessionId,
   cameraMode,
   onCycleCamera,
@@ -4881,12 +5490,16 @@ export const GameScene = memo(function GameScene({
   const playerRaceProgressRef = useRef(0)
   const trafficStatesRef = useRef<TrafficRuntimeState[]>([])
   const racePausedRef = useRef(false)
+  const userPausedRef = useRef(paused)
+  userPausedRef.current = paused
   const lastSyncedRaceSessionRef = useRef(-1)
   if (started && selectedMode === 'race' && lastSyncedRaceSessionRef.current !== raceSessionId) {
     lastSyncedRaceSessionRef.current = raceSessionId
     racePausedRef.current = true
   }
   const sparkQueueRef = useRef<SparkBurstRequest[]>([])
+  const explosionRef = useRef<CarExplosionState>({ x: 0, y: 0, z: 0, seq: 0 })
+  const wreckSlowMoRef = useRef(false)
   const pendingPoleSmashRef = useRef<
     Array<{ kind: StreetPoleKind; pos: [number, number, number]; speed: number }>
   >([])
@@ -4956,9 +5569,23 @@ export const GameScene = memo(function GameScene({
   const handleBoostPadsReady = useMemo(
     () => (pads: BoostPadConfig[]) => {
       setBoostPads(pads)
+      if (selectedMode !== 'race') {
+        liveHudTelemetry.boostPads = []
+      }
     },
-    [],
+    [selectedMode],
   )
+
+  useEffect(() => {
+    if (selectedMode !== 'race') {
+      liveHudTelemetry.boostPads = []
+    } else {
+      liveHudTelemetry.boostPads = boostPads.map((p) => ({
+        x: p.position[0],
+        z: p.position[2],
+      }))
+    }
+  }, [selectedMode, boostPads])
 
   const handleBoostPadTrigger = useMemo(
     () => (pad: BoostPadConfig) => {
@@ -5073,11 +5700,13 @@ export const GameScene = memo(function GameScene({
         onBoostPadsReady={handleBoostPadsReady}
       />
 
-      <TrackBoostPads
-        pads={boostPads}
-        playerPosRef={playerWorldPosRef}
-        onBoostTriggered={handleBoostPadTrigger}
-      />
+      {selectedMode === 'race' && (
+        <TrackBoostPads
+          pads={boostPads}
+          playerPosRef={playerWorldPosRef}
+          onBoostTriggered={handleBoostPadTrigger}
+        />
+      )}
 
       <InteractiveStreetPoles
         poles={streetPoles}
@@ -5108,6 +5737,7 @@ export const GameScene = memo(function GameScene({
         playerPaintHex={playerPaintHex}
         selectedMode={selectedMode}
         started={started}
+        paused={paused}
         raceSessionId={raceSessionId}
         cameraMode={cameraMode}
         onCycleCamera={onCycleCamera}
@@ -5121,6 +5751,8 @@ export const GameScene = memo(function GameScene({
         trafficStatesRef={trafficStatesRef}
         racePausedRef={racePausedRef}
         sparkQueueRef={sparkQueueRef}
+        explosionRef={explosionRef}
+        wreckSlowMoRef={wreckSlowMoRef}
         pendingPoleSmashRef={pendingPoleSmashRef}
         sunLightRef={sunLightRef}
         sunTarget={sunTarget}
@@ -5132,6 +5764,11 @@ export const GameScene = memo(function GameScene({
       <DriftEffects emitRef={driftEmitRef} />
       <NitroTrailParticles emitRef={nitroEmitRef} />
       <ImpactSparks burstQueueRef={sparkQueueRef} />
+      <CarExplosionEffect
+        explosionRef={explosionRef}
+        playerPosRef={playerWorldPosRef}
+        slowMoRef={wreckSlowMoRef}
+      />
 
       {started && (
         <ModeTrafficVehicles
@@ -5143,6 +5780,8 @@ export const GameScene = memo(function GameScene({
           trackCurveRef={trackCurveRef}
           trafficStatesRef={trafficStatesRef}
           racePausedRef={racePausedRef}
+          userPausedRef={userPausedRef}
+          wreckSlowMoRef={wreckSlowMoRef}
           playerProgressRef={playerRaceProgressRef}
         />
       )}

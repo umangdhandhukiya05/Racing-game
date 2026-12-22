@@ -1031,6 +1031,63 @@ body,
   background: linear-gradient(90deg, #dc2626, #f87171, #fde047);
 }
 
+.drive-hud__damage-pill {
+  gap: 8px;
+}
+
+.drive-hud__damage-pill--critical {
+  border-color: rgba(239, 68, 68, 0.72);
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.35);
+}
+
+.drive-hud__damage-bar {
+  width: 54px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  display: inline-block;
+}
+
+.drive-hud__damage-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+
+@keyframes gameOverFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.drive-hud__gameover-backdrop {
+  animation: gameOverFadeIn 0.65s ease 1.8s both;
+  background: radial-gradient(circle at center, rgba(127, 29, 29, 0.38) 0%, rgba(4, 7, 15, 0.86) 70%);
+}
+
+.drive-hud__gameover-card {
+  border-color: rgba(248, 113, 113, 0.55);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72), 0 0 42px rgba(239, 68, 68, 0.22);
+}
+
+.drive-hud__gameover-kicker {
+  color: #fca5a5;
+}
+
+.drive-hud__gameover-title {
+  color: #ef4444;
+  font-size: clamp(2.3rem, 5.2vw, 3.5rem);
+  letter-spacing: 0.24em;
+  text-shadow:
+    0 4px 0 rgba(127, 29, 29, 0.9),
+    0 0 34px rgba(239, 68, 68, 0.65);
+}
+
 @media (max-height: 680px), (max-width: 860px) {
   .drive-hud {
     padding: 14px;

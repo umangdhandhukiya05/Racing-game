@@ -57,6 +57,8 @@ export interface ModeHudState {
   bannerText: string | null
   bannerSeq: number
   raceFinished: boolean
+  damagePct: number
+  carWrecked: boolean
   bestCombo: number
   standings: RacerStanding[]
 }
@@ -74,6 +76,8 @@ const INITIAL_MODE_HUD: ModeHudState = {
   bannerText: null,
   bannerSeq: 0,
   raceFinished: false,
+  damagePct: 0,
+  carWrecked: false,
   bestCombo: 1,
   standings: [],
 }
@@ -97,6 +101,7 @@ export function App() {
   const [inInventory, setInInventory] = useState(false)
   const [inTrackSelect, setInTrackSelect] = useState(false)
   const [started, setStarted] = useState(false)
+  const [isPaused, setIsPaused] = useState(false)
   const [raceSessionId, setRaceSessionId] = useState(0)
   const [selectedMode, setSelectedMode] = useState<GameModeId>('race')
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(DEFAULT_TRACK_ID)
@@ -161,8 +166,21 @@ export function App() {
 
   const equippedVehicleId = progression.equippedVehicleId
   const activeTrackId: TrackId =
-    selectedMode === 'race' ? selectedTrackId : DEFAULT_TRACK_ID
+    selectedMode === 'race'
+      ? selectedTrackId
+      : selectedMode === 'traffic-rush'
+        ? 'tunnel-hairpin'
+        : DEFAULT_TRACK_ID
   const activeTrack = TRACK_BY_ID[activeTrackId]
+
+  // Keep the background 3D scene track untouched on MainMenu / TrackSelectPage
+  // so selecting modes or maps in the lobby never triggers a 3D map reload.
+  const [sceneTrackId, setSceneTrackId] = useState<TrackId>(DEFAULT_TRACK_ID)
+  useEffect(() => {
+    if (started) {
+      setSceneTrackId(activeTrackId)
+    }
+  }, [activeTrackId, started])
 
   const handleSceneReady = useCallback(() => {
     setIsSceneReady(true)
@@ -193,7 +211,7 @@ export function App() {
         bestCombo: hud.bestCombo,
         position: hud.position,
         elapsedSec: hud.elapsedSec,
-        raceFinished: hud.raceFinished,
+        raceFinished: hud.raceFinished && !hud.carWrecked,
       })
       setProgression(next)
       if (summary.creditsEarned > 0) {
@@ -210,6 +228,7 @@ export function App() {
   }, [started, selectedMode, modeHud, raceSessionId, bankSessionProgress])
 
   const handleReturnToLobby = useCallback(() => {
+    setIsPaused(false)
     bankSessionProgress(modeHud, raceSessionId)
     setStarted(false)
   }, [bankSessionProgress, modeHud, raceSessionId])
@@ -286,6 +305,7 @@ export function App() {
   const handleLaunchRace = useCallback((trackId: TrackId) => {
     setSelectedTrackId(trackId)
     setInTrackSelect(false)
+    setIsPaused(false)
     racingAudio.unlock()
     racingAudio.playStartIgnition()
     setLastRunOutcome(null)
@@ -300,6 +320,7 @@ export function App() {
       setInTrackSelect(true)
       return
     }
+    setIsPaused(false)
     racingAudio.unlock()
     racingAudio.playStartIgnition()
     setLastRunOutcome(null)
@@ -309,6 +330,7 @@ export function App() {
   }, [selectedMode])
 
   const handleRestartRace = useCallback(() => {
+    setIsPaused(false)
     bankSessionProgress(modeHud, raceSessionId)
     racingAudio.unlock()
     racingAudio.playStartIgnition()
@@ -328,7 +350,11 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape' && !e.repeat && !inInventory && started) {
         racingAudio.playUiClick()
-        handleReturnToLobby()
+        if (modeHud.carWrecked || (selectedMode === 'race' && modeHud.raceFinished)) {
+          handleReturnToLobby()
+        } else {
+          setIsPaused((prev) => !prev)
+        }
       } else if (e.code === 'KeyM' && !e.repeat) {
         racingAudio.unlock()
         const nextMuted = racingAudio.toggleMuted()
@@ -409,7 +435,11 @@ export function App() {
                 className="drive-hud__menu-btn"
                 onClick={() => {
                   racingAudio.playUiClick()
-                  handleReturnToLobby()
+                  if (modeHud.carWrecked || (selectedMode === 'race' && modeHud.raceFinished)) {
+                    handleReturnToLobby()
+                  } else {
+                    setIsPaused((prev) => !prev)
+                  }
                 }}
               >
                 Menu
@@ -497,6 +527,34 @@ export function App() {
                     </span>
                   </div>
                 </>
+              )}
+
+              {selectedMode !== 'race' && (
+                <div
+                  className={`drive-hud__stat-pill drive-hud__damage-pill${
+                    modeHud.damagePct >= 70 ? ' drive-hud__damage-pill--critical' : ''
+                  }`}
+                  aria-label="Vehicle Integrity"
+                >
+                  <span className="drive-hud__stat-label">INTEGRITY</span>
+                  <span className="drive-hud__stat-val">
+                    {Math.max(0, 100 - modeHud.damagePct)}%
+                  </span>
+                  <span className="drive-hud__damage-bar">
+                    <span
+                      className="drive-hud__damage-fill"
+                      style={{
+                        width: `${Math.max(0, 100 - modeHud.damagePct)}%`,
+                        backgroundColor:
+                          modeHud.damagePct >= 70
+                            ? '#ef4444'
+                            : modeHud.damagePct >= 35
+                              ? '#f59e0b'
+                              : '#22c55e',
+                      }}
+                    />
+                  </span>
+                </div>
               )}
             </div>
 
@@ -587,7 +645,7 @@ export function App() {
               </div>
             )}
 
-          {selectedMode === 'race' && modeHud.raceFinished && (
+          {selectedMode === 'race' && modeHud.raceFinished && !modeHud.carWrecked && (
             <div className="drive-hud__results-backdrop">
               <div className="drive-hud__results-card">
                 <div className="drive-hud__results-kicker">
@@ -672,6 +730,83 @@ export function App() {
             </div>
           )}
 
+          {isPaused && !modeHud.carWrecked && !(selectedMode === 'race' && modeHud.raceFinished) && (
+            <div className="drive-hud__results-backdrop" role="dialog" aria-label="Game Paused">
+              <div className="drive-hud__results-card">
+                <div className="drive-hud__results-kicker">
+                  {MODE_LABELS[selectedMode]} • {activeTrack.shortName}
+                </div>
+                <h2 className="drive-hud__results-title">PAUSED</h2>
+                <div className="drive-hud__results-actions">
+                  <button
+                    type="button"
+                    className="drive-hud__results-btn drive-hud__results-btn--primary"
+                    onClick={() => {
+                      racingAudio.playUiClick()
+                      setIsPaused(false)
+                    }}
+                  >
+                    RESUME
+                  </button>
+                  <button
+                    type="button"
+                    className="drive-hud__results-btn"
+                    onClick={() => {
+                      racingAudio.playUiClick()
+                      handleReturnToLobby()
+                    }}
+                  >
+                    QUIT GAME
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {modeHud.carWrecked && (
+            <div className="drive-hud__results-backdrop drive-hud__gameover-backdrop">
+              <div className="drive-hud__results-card drive-hud__gameover-card">
+                <div className="drive-hud__results-kicker drive-hud__gameover-kicker">
+                  CAR DESTROYED • 100% DAMAGE
+                </div>
+                <h2 className="drive-hud__results-title drive-hud__gameover-title">
+                  WASTED
+                </h2>
+                <div className="drive-hud__results-meta">
+                  <span>TIME {modeHud.elapsedSec.toFixed(2)}s</span>
+                  <span>DIST {modeHud.distanceKm.toFixed(2)} KM</span>
+                  <span>SCORE {modeHud.score.toLocaleString()} PTS</span>
+                  {selectedMode !== 'race' && (
+                    <span>
+                      {selectedMode === 'wrong-side' ? 'NEAR MISS' : 'OVERTAKES'}{' '}
+                      {modeHud.nearMisses}
+                    </span>
+                  )}
+                </div>
+
+                <div className="drive-hud__results-actions">
+                  <button
+                    type="button"
+                    className="drive-hud__results-btn drive-hud__results-btn--primary"
+                    onClick={handleRestartRace}
+                  >
+                    TRY AGAIN
+                  </button>
+                  <button
+                    type="button"
+                    className="drive-hud__results-btn"
+                    onClick={() => {
+                      racingAudio.playUiClick()
+                      handleReturnToLobby()
+                    }}
+                  >
+                    BACK TO LOBBY
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="drive-hud__bottom-stack">
             <div className="drive-hud__gauges">
               <div className="drive-hud__gauges-left">
@@ -733,14 +868,15 @@ export function App() {
               previewColorHex={previewColorHex}
             />
           ) : (
-            <Physics key={activeTrackId} timeStep="vary" gravity={[0, -9.81, 0]}>
+            <Physics key={sceneTrackId} timeStep="vary" gravity={[0, -9.81, 0]} paused={isPaused}>
               <GameScene
-                key={activeTrackId}
-                trackId={activeTrackId}
+                key={sceneTrackId}
+                trackId={sceneTrackId}
                 vehicleId={equippedVehicleId}
                 playerPaintHex={progression.vehicleColors?.[equippedVehicleId] ?? null}
                 selectedMode={selectedMode}
                 started={started}
+                paused={isPaused}
                 raceSessionId={raceSessionId}
                 cameraMode={drivingCamMode}
                 onCycleCamera={handleCycleCamera}

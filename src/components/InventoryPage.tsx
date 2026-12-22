@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   PAINT_COLOR_PRICE,
   PLAYER_PAINT_OPTIONS,
@@ -72,11 +72,57 @@ export function InventoryPage({
   onBack,
 }: InventoryPageProps) {
   const [pendingBuyHex, setPendingBuyHex] = useState<string | null>(null)
+  const carouselRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     setPendingBuyHex(null)
     onPreviewColorChange(savedColorHex)
   }, [previewVehicleId, savedColorHex, onPreviewColorChange])
+
+  const stepVehicle = useCallback(
+    (delta: -1 | 1) => {
+      const currentIdx = VEHICLES.findIndex((v) => v.id === previewVehicleId)
+      const safeIdx = currentIdx >= 0 ? currentIdx : 0
+      const nextIdx = (safeIdx + delta + VEHICLES.length) % VEHICLES.length
+      const nextVehicle = VEHICLES[nextIdx]
+      const nextLocked = !unlockedVehicles.includes(nextVehicle.id)
+      if (nextLocked) racingAudio.playUiLocked()
+      else racingAudio.playUiClick()
+      onPreviewVehicle(nextVehicle.id)
+    },
+    [previewVehicleId, unlockedVehicles, onPreviewVehicle],
+  )
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        stepVehicle(-1)
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        stepVehicle(1)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [stepVehicle])
+
+  useEffect(() => {
+    const activeCard = carouselRef.current?.querySelector<HTMLElement>(
+      `[data-vehicle-id="${previewVehicleId}"]`,
+    )
+    activeCard?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+  }, [previewVehicleId])
 
   const preview = VEHICLE_BY_ID[previewVehicleId]
   const previewDynamics = computeVehicleDynamics(preview)
@@ -327,42 +373,86 @@ export function InventoryPage({
       </div>
 
       <footer className="inventory-page__bottom">
-        <div className="inventory-page__carousel" role="listbox" aria-label="Cars">
-          {VEHICLES.map((item) => {
-            const isSelected = item.id === previewVehicleId
-            const isEquipped = item.id === equippedVehicleId
-            const itemLocked = !unlockedVehicles.includes(item.id)
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                className={`inventory-page__card${
-                  isSelected ? ' inventory-page__card--selected' : ''
-                }${itemLocked ? ' inventory-page__card--locked' : ''}`}
-                onClick={() => {
-                  if (itemLocked) racingAudio.playUiLocked()
-                  else racingAudio.playUiClick()
-                  onPreviewVehicle(item.id)
-                }}
-              >
-                <div className="inventory-page__card-top">
-                  <span className="inventory-page__card-kind">{item.category}</span>
-                  {isEquipped && (
-                    <span className="inventory-page__card-equipped">Equipped</span>
-                  )}
-                </div>
-                <div className="inventory-page__card-name">{item.name}</div>
-                {itemLocked && (
-                  <div className="inventory-page__card-locked-chip">
-                    <RacingLockIcon className="inventory-page__chip-lock-icon" />
-                    <span>{item.price.toLocaleString()} CR</span>
+        <div className="inventory-page__carousel-wrap">
+          <button
+            type="button"
+            className="inventory-page__nav-arrow"
+            onClick={() => stepVehicle(-1)}
+            aria-label="Previous car"
+            title="Previous car [←]"
+          >
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M15 5L8 12L15 19"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+
+          <div
+            ref={carouselRef}
+            className="inventory-page__carousel"
+            role="listbox"
+            aria-label="Cars"
+          >
+            {VEHICLES.map((item) => {
+              const isSelected = item.id === previewVehicleId
+              const isEquipped = item.id === equippedVehicleId
+              const itemLocked = !unlockedVehicles.includes(item.id)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  data-vehicle-id={item.id}
+                  aria-selected={isSelected}
+                  className={`inventory-page__card${
+                    isSelected ? ' inventory-page__card--selected' : ''
+                  }${itemLocked ? ' inventory-page__card--locked' : ''}`}
+                  onClick={() => {
+                    if (itemLocked) racingAudio.playUiLocked()
+                    else racingAudio.playUiClick()
+                    onPreviewVehicle(item.id)
+                  }}
+                >
+                  <div className="inventory-page__card-top">
+                    <span className="inventory-page__card-kind">{item.category}</span>
+                    {isEquipped && (
+                      <span className="inventory-page__card-equipped">Equipped</span>
+                    )}
                   </div>
-                )}
-              </button>
-            )
-          })}
+                  <div className="inventory-page__card-name">{item.name}</div>
+                  {itemLocked && (
+                    <div className="inventory-page__card-locked-chip">
+                      <RacingLockIcon className="inventory-page__chip-lock-icon" />
+                      <span>{item.price.toLocaleString()} CR</span>
+                    </div>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          <button
+            type="button"
+            className="inventory-page__nav-arrow"
+            onClick={() => stepVehicle(1)}
+            aria-label="Next car"
+            title="Next car [→]"
+          >
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M9 5L16 12L9 19"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
         </div>
 
         <div className="inventory-page__actions">
@@ -404,8 +494,8 @@ export function InventoryPage({
 
         <p className="inventory-page__hint">
           {isLocked && !canAfford
-            ? 'Race, drift & hit near misses to earn Credits • Drag to rotate'
-            : 'Drag to rotate'}
+            ? 'Race, drift & hit near misses to earn Credits • Use ← / → arrows to switch'
+            : 'Use ← / → arrows to switch • Drag to rotate'}
         </p>
       </footer>
     </div>

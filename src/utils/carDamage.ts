@@ -11,6 +11,7 @@ import {
   SRGBColorSpace,
   Vector3,
 } from 'three'
+import { applyZignutsNumberPlate, attachZignutsRearGlassLogo } from './carLicensePlate'
 
 const NON_DAMAGE_MATERIAL_PATTERN =
   /^(Seat|Carpet|Headliner|Screen|Speaker|Pedal|Belt|Cage|Tyre|Tread|Sidewall|Mirror|Plate|Skin|Wood|Disc|Pad|Caliper|Lamp_|LED|Projector|Reflector|Lens|Arch|Under|Chassis|Spring|Damper|Exhaust|Cast|Bolt)/i
@@ -39,6 +40,12 @@ export interface DamageableCarRig {
     baseColor: Color
     baseOpacity: number
     baseRoughness: number
+  }>
+  baseBodyMaterials: Array<{
+    mat: MeshStandardMaterial
+    color: Color
+    roughness: number
+    metalness: number
   }>
   damageLevel: number
   glassStage: 0 | 1 | 2
@@ -171,6 +178,7 @@ export function prepareDamageableCar(
   const clonedGeometries: BufferGeometry[] = []
   const clonedMaterials: Material[] = []
   const glassMaterials: DamageableCarRig['glassMaterials'] = []
+  const baseBodyMaterials: DamageableCarRig['baseBodyMaterials'] = []
   const matCache = new Map<Material, Material>()
 
   cloned.traverse((obj) => {
@@ -235,6 +243,12 @@ export function prepareDamageableCar(
           })
         } else {
           clonedMat.vertexColors = true
+          baseBodyMaterials.push({
+            mat: clonedMat,
+            color: clonedMat.color.clone(),
+            roughness: clonedMat.roughness,
+            metalness: clonedMat.metalness,
+          })
         }
         clonedMat.needsUpdate = true
         matCache.set(srcMat, clonedMat)
@@ -264,6 +278,11 @@ export function prepareDamageableCar(
     bodyBox.setFromObject(cloned)
   }
 
+  clonedMaterials.push(...applyZignutsNumberPlate(cloned))
+  const rearLogo = attachZignutsRearGlassLogo(cloned)
+  clonedMaterials.push(...rearLogo.materials)
+  clonedGeometries.push(...rearLogo.geometries)
+
   return {
     rootScene: cloned,
     bodyBox,
@@ -272,6 +291,7 @@ export function prepareDamageableCar(
     clonedGeometries,
     clonedMaterials,
     glassMaterials,
+    baseBodyMaterials,
     damageLevel: 0,
     glassStage: 0,
   }
@@ -512,12 +532,33 @@ export function applyCarImpactDamage(
   if (nextStage > rig.glassStage && (nextStage === 1 || nextStage === 2)) {
     rig.glassStage = nextStage
     const crackTex = getCrackedGlassTexture(nextStage)
-    for (const g of rig.glassMaterials) {
+    for (const b of rig.baseBodyMaterials) {
+    b.mat.color.copy(b.color)
+    b.mat.roughness = b.roughness
+    b.mat.metalness = b.metalness
+    b.mat.needsUpdate = true
+  }
+
+  for (const g of rig.glassMaterials) {
       g.mat.map = crackTex
       g.mat.color.set('#e2e8f0')
       g.mat.opacity = Math.max(g.baseOpacity, nextStage === 2 ? 0.68 : 0.52)
       g.mat.roughness = 0.28
       g.mat.needsUpdate = true
+    }
+  }
+}
+
+export function charWreckedCar(rig: DamageableCarRig): void {
+  rig.damageLevel = 2.5
+  rig.glassStage = 2
+
+  for (const mat of rig.clonedMaterials) {
+    if (mat instanceof MeshStandardMaterial && mat.name !== 'Glass' && mat.name !== 'Plate') {
+      mat.color.multiplyScalar(0.18)
+      mat.roughness = 0.92
+      mat.metalness = 0.1
+      mat.needsUpdate = true
     }
   }
 }
@@ -537,6 +578,13 @@ export function resetCarDamage(rig: DamageableCarRig): void {
       ;(colorAttr.array as Float32Array).fill(1)
       colorAttr.needsUpdate = true
     }
+  }
+
+  for (const b of rig.baseBodyMaterials) {
+    b.mat.color.copy(b.color)
+    b.mat.roughness = b.roughness
+    b.mat.metalness = b.metalness
+    b.mat.needsUpdate = true
   }
 
   for (const g of rig.glassMaterials) {

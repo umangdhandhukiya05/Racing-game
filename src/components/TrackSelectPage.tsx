@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { useGLTF } from '@react-three/drei'
 import { TRACK_BY_ID, TRACKS, type TrackConfig, type TrackId } from '../data/tracks'
 import {
   computeRaceWinRatioPct,
@@ -201,13 +200,6 @@ export function TrackSelectPage({
 }: TrackSelectPageProps) {
   const track = TRACK_BY_ID[selectedTrackId] ?? TRACKS[0]
   const record = trackRecords?.[track.id]
-
-  // Warm-load all track GLBs in the background once the selector opens
-  useEffect(() => {
-    for (const item of TRACKS) {
-      useGLTF.preload(item.modelUrl)
-    }
-  }, [])
 
   // Keyboard shortcuts: Esc back, Enter launch, ArrowLeft/Right cycle tracks
   useEffect(() => {
