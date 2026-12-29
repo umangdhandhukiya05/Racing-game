@@ -306,10 +306,11 @@ export function applyRunOutcome(
     trackRec.lastPosition = input.position
     if (trackRec.bestTimeSec === null || input.elapsedSec < trackRec.bestTimeSec) {
       trackRec.bestTimeSec = Number(input.elapsedSec.toFixed(2))
+      // Tracks differ in length, so only a per-track best counts as a new record
+      newBestTime = true
     }
     if (prevRec.bestTimeSec === null || input.elapsedSec < prevRec.bestTimeSec) {
       prevRec.bestTimeSec = Number(input.elapsedSec.toFixed(2))
-      newBestTime = true
     }
     if (input.position === 1) {
       prevRec.wins += 1

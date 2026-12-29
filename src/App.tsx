@@ -372,6 +372,26 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [loaderDone, inInventory, started, handleReturnToLobby])
 
+  // Auto-pause when the window loses focus or the tab is hidden mid-run
+  const runOver = modeHud.carWrecked || (selectedMode === 'race' && modeHud.raceFinished)
+  useEffect(() => {
+    if (!started || runOver) return
+    const pauseRun = () => {
+      setIsPaused(true)
+      // Hidden tabs stop rendering frames, so silence the engine here instead of in the game loop
+      racingAudio.setDrivingActive(false)
+    }
+    const onVisibilityChange = () => {
+      if (document.hidden) pauseRun()
+    }
+    window.addEventListener('blur', pauseRun)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('blur', pauseRun)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [started, runOver])
+
   return (
     <>
       <RacingLoader
@@ -440,7 +460,13 @@ export function App() {
       )}
 
       {loaderDone && !inInventory && started && (
-        <div className="drive-hud">
+        <div
+          className="drive-hud"
+          onClick={(e) => {
+            // Drop focus after a click so Space (handbrake) never re-triggers a HUD button
+            if (e.target instanceof Element) e.target.closest('button')?.blur()
+          }}
+        >
           <NitroSpeedOverlay />
           <div className="drive-hud__top">
             <div className="drive-hud__left-top">
@@ -765,6 +791,13 @@ export function App() {
                   <button
                     type="button"
                     className="drive-hud__results-btn"
+                    onClick={handleRestartRace}
+                  >
+                    RESTART
+                  </button>
+                  <button
+                    type="button"
+                    className="drive-hud__results-btn"
                     onClick={() => {
                       racingAudio.playUiClick()
                       handleReturnToLobby()
@@ -844,12 +877,20 @@ export function App() {
                   <span className="drive-hud__key-label">Brake</span>
                 </div>
                 <div className="drive-hud__key-item">
+                  <kbd className="drive-hud__kbd drive-hud__kbd--wide">Space</kbd>
+                  <span className="drive-hud__key-label">Drift</span>
+                </div>
+                <div className="drive-hud__key-item">
                   <kbd className="drive-hud__kbd drive-hud__kbd--wide">Shift</kbd>
                   <span className="drive-hud__key-label">Nitro</span>
                 </div>
                 <div className="drive-hud__key-item">
                   <kbd className="drive-hud__kbd">C</kbd>
                   <span className="drive-hud__key-label">Camera</span>
+                </div>
+                <div className="drive-hud__key-item">
+                  <kbd className="drive-hud__kbd">R</kbd>
+                  <span className="drive-hud__key-label">Reset</span>
                 </div>
                 <div className="drive-hud__key-item">
                   <kbd className="drive-hud__kbd drive-hud__kbd--wide">Esc</kbd>

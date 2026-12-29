@@ -149,6 +149,35 @@ function wrappedProgressOffset(t: number, startT = 0.008): number {
   return diff
 }
 
+const TRACK_PROGRESS_SEGMENTS = 360
+
+/**
+ * Projects a world position onto evenly spaced centerline samples and returns continuous
+ * progress (0..1), interpolated between samples so it is comparable with AI car progress.
+ */
+function projectTrackProgress(samples: Vector3[], x: number, z: number): number {
+  const segments = samples.length - 1
+  let bestT = 0
+  let bestDistSq = Infinity
+  for (let i = 0; i < segments; i++) {
+    const a = samples[i]
+    const b = samples[i + 1]
+    const abX = b.x - a.x
+    const abZ = b.z - a.z
+    const lenSq = abX * abX + abZ * abZ
+    const f =
+      lenSq > 0 ? Math.max(0, Math.min(1, ((x - a.x) * abX + (z - a.z) * abZ) / lenSq)) : 0
+    const dx = a.x + abX * f - x
+    const dz = a.z + abZ * f - z
+    const dSq = dx * dx + dz * dz
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq
+      bestT = (i + f) / segments
+    }
+  }
+  return bestT
+}
+
 function getGridProgressSlots(curveLengthM: number, track: TrackConfig) {
   const safeLen = Math.max(400, curveLengthM)
   const leadT = track.gridLeadMeters / safeLen
@@ -2365,7 +2394,19 @@ function HeroDriveVehicle({
   const rpmRef = useRef(0.95)
   const gearRef = useRef('1')
   const lastCountdownPipRef = useRef(0)
-  const passHornRef = useRef<Map<string, { prevFwdDot: number; cooldownUntil: number }>>(new Map())
+  const passHornRef = useRef<
+    Map<
+      string,
+      {
+        prevFwdDot: number
+        cooldownUntil: number
+        /** Car has been clearly ahead of the player, so passing it can score */
+        wasAhead: boolean
+        /** Contact with this car blocks scoring until this tracker time */
+        contactUntil: number
+      }
+    >
+  >(new Map())
   const velXZRef = useRef({ x: 0, z: 0 })
   const lastReportedRef = useRef({ speed: -1, drift: -1 })
   const headingRef = useRef(Math.PI / 2)
@@ -2383,6 +2424,9 @@ function HeroDriveVehicle({
   const reversingActiveRef = useRef(false)
   const nitroTailRef = useRef<{ active: boolean; strength: number }>({ active: false, strength: 0 })
   const keysRef = useRef<Record<string, boolean>>({})
+  const resetRequestedRef = useRef(false)
+  const resetReadyAtRef = useRef(0)
+  const ccdOffFramesRef = useRef(0)
   const lastDamageTimeRef = useRef(-10)
   const wreckElapsedRef = useRef(0)
   const modeTrackerRef = useRef({
@@ -2431,17 +2475,48 @@ function HeroDriveVehicle({
       if (e.code === 'KeyC' && !e.repeat && startedRef.current) {
         onCycleCameraRef.current()
       }
+      if (
+        e.code === 'KeyR' &&
+        !e.repeat &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        startedRef.current &&
+        !pausedRef.current
+      ) {
+        resetRequestedRef.current = true
+      }
+    }
+    // Keyup never arrives while another window has focus, so release everything on blur
+    const releaseKeys = () => {
+      keysRef.current = {}
     }
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current[e.code] = false
     }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', releaseKeys)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', releaseKeys)
     }
   }, [])
+
+  // Moves the car instantly. Continuous collision detection has to be off for the next steps,
+  // otherwise it drags a fast-moving car back to where it was.
+  const teleportBody = (rb: RapierRigidBody, x: number, y: number, z: number, yaw: number) => {
+    rb.enableCcd(false)
+    ccdOffFramesRef.current = 3
+    rb.setTranslation({ x, y, z }, true)
+    scratchEuler.set(0, yaw, 0)
+    scratchQuat.setFromEuler(scratchEuler)
+    rb.setRotation(
+      { x: scratchQuat.x, y: scratchQuat.y, z: scratchQuat.z, w: scratchQuat.w },
+      true,
+    )
+    rb.setLinvel({ x: 0, y: 0, z: 0 }, true)
+  }
 
   // Sync initial pose when toggling between cinematic autopilot and playable drive
   useEffect(() => {
@@ -2576,22 +2651,16 @@ function HeroDriveVehicle({
           standings: [],
         })
       }
+      resetRequestedRef.current = false
+      resetReadyAtRef.current = 0
       // Reset ramp & stunt state on mode start or race restart
       needsGridSnapRef.current = selectedMode === 'race'
       lastDamageTimeRef.current = -10
       wreckElapsedRef.current = 0
       wreckSlowMoRef.current = false
-      if (bodyRef.current && selectedMode === 'race') {
-        const rb = bodyRef.current
+      if (bodyRef.current?.isValid() && selectedMode === 'race') {
         const p = poseRef.current
-        rb.setTranslation({ x: p.x, y: p.y, z: p.z }, true)
-        scratchEuler.set(0, p.yaw, 0)
-        scratchQuat.setFromEuler(scratchEuler)
-        rb.setRotation(
-          { x: scratchQuat.x, y: scratchQuat.y, z: scratchQuat.z, w: scratchQuat.w },
-          true,
-        )
-        rb.setLinvel({ x: 0, y: 0, z: 0 }, true)
+        teleportBody(bodyRef.current, p.x, p.y, p.z, p.yaw)
         needsGridSnapRef.current = false
       }
       rampPitchRef.current = 0
@@ -2684,6 +2753,9 @@ function HeroDriveVehicle({
       // --- MENU AUTOPILOT WITH DRIFT SLIP, COUNTER-STEER & BODY ROLL ---
       const carObj = autoCarRef.current
       if (!carObj) return
+      // Refs keep pointing at removed bodies until their replacement mounts, and touching a
+      // removed body crashes the physics engine
+      const autoBody = autoColliderRef.current?.isValid() ? autoColliderRef.current : undefined
 
       const curveLen = trackCurve.getLength()
       const t = trackCurve.closed
@@ -2739,7 +2811,7 @@ function HeroDriveVehicle({
       const autoSample = sampleVehicleGroundSurface(
         world,
         rapier,
-        autoColliderRef.current ?? undefined,
+        autoBody,
         scratchPos.x,
         scratchPos.z,
         autoYRef.current,
@@ -2785,15 +2857,15 @@ function HeroDriveVehicle({
       carObj.rotation.order = 'YXZ'
       carObj.rotation.set(0, carYaw, 0)
 
-      if (autoColliderRef.current) {
+      if (autoBody) {
         scratchEuler.set(0, carYaw, 0)
         scratchQuat.setFromEuler(scratchEuler)
-        autoColliderRef.current.setNextKinematicTranslation({
+        autoBody.setNextKinematicTranslation({
           x: scratchPos.x,
           y: scratchPos.y + groundOffsetY,
           z: scratchPos.z,
         })
-        autoColliderRef.current.setNextKinematicRotation({
+        autoBody.setNextKinematicRotation({
           x: scratchQuat.x,
           y: scratchQuat.y,
           z: scratchQuat.z,
@@ -2879,18 +2951,16 @@ function HeroDriveVehicle({
     } else {
       // --- ACTIVE GAMEPLAY DRIVE WITH REAL 2D LATERAL TIRE GRIP & DRIFT PHYSICS ---
       const rb = bodyRef.current
-      if (!rb) return
+      if (!rb?.isValid()) return
+
+      if (ccdOffFramesRef.current > 0) {
+        ccdOffFramesRef.current -= 1
+        if (ccdOffFramesRef.current === 0) rb.enableCcd(true)
+      }
 
       if (needsGridSnapRef.current) {
         const p = poseRef.current
-        rb.setTranslation({ x: p.x, y: p.y, z: p.z }, true)
-        scratchEuler.set(0, p.yaw, 0)
-        scratchQuat.setFromEuler(scratchEuler)
-        rb.setRotation(
-          { x: scratchQuat.x, y: scratchQuat.y, z: scratchQuat.z, w: scratchQuat.w },
-          true,
-        )
-        rb.setLinvel({ x: 0, y: 0, z: 0 }, true)
+        teleportBody(rb, p.x, p.y, p.z, p.yaw)
         needsGridSnapRef.current = false
       }
 
@@ -2934,6 +3004,90 @@ function HeroDriveVehicle({
       const throttle = isLocked ? 0 : driveInput.throttle
       const steerInput = tracker.raceFinished ? 0 : driveInput.steer
       const handbrake = !isLocked && driveInput.handbrake
+
+      // Put the car back on the road at its current progress: on request [R], or after falling off
+      const roadY = trackCurve.getPointAt(tracker.lastCurveT, scratchPos).y
+      const fellOff = rb.translation().y < roadY - 10
+      const resetRequested = resetRequestedRef.current
+      resetRequestedRef.current = false
+      if (
+        (resetRequested || fellOff) &&
+        !isLocked &&
+        !tracker.carWrecked &&
+        tracker.elapsed >= resetReadyAtRef.current
+      ) {
+        resetReadyAtRef.current = tracker.elapsed + 2
+        const resetT = trackCurve.closed
+          ? tracker.lastCurveT
+          : Math.max(0.002, Math.min(0.98, tracker.lastCurveT))
+        trackCurve.getPointAt(resetT, scratchPos)
+        trackCurve.getTangentAt(resetT, scratchTangent).normalize()
+        scratchRight.crossVectors(WORLD_UP, scratchTangent).normalize()
+
+        // Use whichever lane has the most room around it
+        const lanes =
+          selectedMode === 'traffic-rush'
+            ? [1.8, 4.8]
+            : selectedMode === 'wrong-side'
+              ? [0, -3.6, 3.6]
+              : [0, -2.7, 2.7]
+        let bestLane = lanes[0]
+        let bestClearance = -1
+        for (const lane of lanes) {
+          const laneX = scratchPos.x + scratchRight.x * lane
+          const laneZ = scratchPos.z + scratchRight.z * lane
+          let clearance = 25
+          for (const car of trafficStatesRef.current) {
+            if (car) clearance = Math.min(clearance, Math.hypot(car.x - laneX, car.z - laneZ))
+          }
+          if (clearance > bestClearance) {
+            bestClearance = clearance
+            bestLane = lane
+          }
+        }
+        scratchPos.addScaledVector(scratchRight, bestLane)
+
+        const yaw = Math.atan2(scratchTangent.x, scratchTangent.z)
+        const ground = sampleVehicleGroundSurface(
+          world,
+          rapier,
+          rb,
+          scratchPos.x,
+          scratchPos.z,
+          scratchPos.y,
+          Math.sin(yaw),
+          Math.cos(yaw),
+          Math.cos(yaw),
+          -Math.sin(yaw),
+        )
+        const surfaceY = ground.hasHit ? ground.physicsSupportY : scratchPos.y
+        teleportBody(rb, scratchPos.x, surfaceY + groundOffsetY, scratchPos.z, yaw)
+        poseRef.current = {
+          x: scratchPos.x,
+          y: surfaceY + groundOffsetY,
+          z: scratchPos.z,
+          yaw,
+        }
+        headingRef.current = yaw
+        camYawRef.current = yaw
+        smoothChasePivotRef.current.set(scratchPos.x, surfaceY, scratchPos.z)
+        velXZRef.current = { x: 0, z: 0 }
+        currentSpeedRef.current = 0
+        lastCmdSpeedRef.current = 0
+        steerAngleRef.current = 0
+        driftBlendRef.current = 0
+        rampPitchRef.current = 0
+        airTimeRef.current = 0
+        isAirborneRef.current = false
+        carImpactPreserveRef.current = null
+        // Cars skipped by the reset must not count as passes
+        passHornRef.current.clear()
+        // Brief crash immunity so a reset into traffic is not punished
+        lastDamageTimeRef.current = performance.now() / 1000 + 1.5
+        tracker.bannerText = 'BACK ON TRACK'
+        tracker.bannerTimer = 1
+        tracker.bannerSeq += 1
+      }
 
       // Process any track boost pad sensor triggers cleanly before stepping nitro
       const padQueue = pendingBoostPadQueueRef.current
@@ -3411,21 +3565,9 @@ function HeroDriveVehicle({
       }
 
       if (!curveSamplesRef.current) {
-        curveSamplesRef.current = trackCurve.getSpacedPoints(120)
+        curveSamplesRef.current = trackCurve.getSpacedPoints(TRACK_PROGRESS_SEGMENTS)
       }
-      const samples = curveSamplesRef.current
-      let bestIdx = 0
-      let bestDistSq = Infinity
-      for (let i = 0; i < samples.length - 1; i++) {
-        const dx = samples[i].x - scratchPos.x
-        const dz = samples[i].z - scratchPos.z
-        const dSq = dx * dx + dz * dz
-        if (dSq < bestDistSq) {
-          bestDistSq = dSq
-          bestIdx = i
-        }
-      }
-      const curCurveT = bestIdx / (samples.length - 1)
+      const curCurveT = projectTrackProgress(curveSamplesRef.current, scratchPos.x, scratchPos.z)
       let dCurveT = curCurveT - tracker.lastCurveT
       if (!track.isPointToPoint) {
         if (dCurveT > 0.5) dCurveT -= 1
@@ -3506,7 +3648,7 @@ function HeroDriveVehicle({
         const latSigned = relX * newLeftX + relZ * newLeftZ
         let passEntry = passHornRef.current.get(tr.id)
         if (!passEntry) {
-          passEntry = { prevFwdDot: fwdDot, cooldownUntil: 1.8 }
+          passEntry = { prevFwdDot: fwdDot, cooldownUntil: 1.8, wasAhead: false, contactUntil: 0 }
           passHornRef.current.set(tr.id, passEntry)
         } else {
           const crossedPlane =
@@ -3544,8 +3686,18 @@ function HeroDriveVehicle({
           })
         }
 
+        // Score only clean passes: the car must go from ahead of the player to behind, side by side,
+        // without recent contact. Being overtaken, tailgating or crashing earns nothing.
+        let passedCar = false
+        if (fwdDot > 3) {
+          passEntry.wasAhead = dist < 40
+        } else if (fwdDot < 0) {
+          passedCar = passEntry.wasAhead && fwdDot > -8 && Math.abs(latSigned) < 4.4
+          passEntry.wasAhead = false
+        }
+
         if (countdownNum === 0 && !tracker.raceFinished && frameSpeed >= 10 && tr.cooldown === 0) {
-          if (dist < 4.4) {
+          if (passedCar && tracker.elapsed >= passEntry.contactUntil) {
             tr.cooldown = 2.4
             tracker.nearMisses += 1
             racingAudio.playPassWhoosh()
@@ -4184,6 +4336,9 @@ function HeroDriveVehicle({
           }
 
           if (isCarCrash && otherBody) {
+            const contactEntry = passHornRef.current.get(otherName.slice('traffic-car-'.length))
+            if (contactEntry) contactEntry.contactUntil = modeTrackerRef.current.elapsed + 1.5
+
             // Two-car accident: preserve driving momentum and laterally deflect smoothly out of contact
             const pPos = bodyRef.current ? bodyRef.current.translation() : poseRef.current
             const bPos = otherBody.translation()
