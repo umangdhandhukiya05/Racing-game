@@ -200,7 +200,6 @@ function BoostPadItem({ pad, playerPosRef, onBoostTriggered }: BoostPadItemProps
       colliders={false}
       position={pad.position}
       rotation={[0, pad.rotationY, 0]}
-      userData={{ surface: 'road' }}
       onIntersectionEnter={({ other }) => {
         if (other.rigidBodyObject?.name !== 'player-vehicle') return
         const wasInside = insideCountRef.current > 0

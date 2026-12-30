@@ -721,9 +721,11 @@ function sampleVehicleGroundSurface(
 ): VehicleGroundSample {
   const downDir = { x: 0, y: -1, z: 0 }
   const driveSurfaceOnly = (col: {
+    isSensor: () => boolean
     parent: () => { bodyType: () => number; userData?: unknown } | null
   }) => {
-    if (col.parent()?.bodyType() !== rapier.RigidBodyType.Fixed) return false
+    // Rays also hit trigger volumes, which are not ground: their tops would lift the car
+    if (col.isSensor() || col.parent()?.bodyType() !== rapier.RigidBodyType.Fixed) return false
     const surf = getColliderSurface(col)
     return surf === 'road' || surf === 'sidewalk' || surf === 'ramp'
   }
@@ -795,6 +797,22 @@ function sampleVehicleGroundSurface(
     visualSinkOffset,
     onRamp: fl.isRamp || fr.isRamp || c.isRamp || rl.isRamp || rr.isRamp,
     hasHit,
+  }
+}
+
+/**
+ * The whole model, wheels included, leans and pitches with weight transfer. Moving each wheel
+ * the opposite way keeps the tyres on the road while the bodywork moves over them.
+ */
+function holdWheelsToRoad(
+  wheels: { fl?: Object3D; fr?: Object3D; rl?: Object3D; rr?: Object3D },
+  bodyRoll: number,
+  bodyPitch: number,
+) {
+  for (const wheel of [wheels.fl, wheels.fr, wheels.rl, wheels.rr]) {
+    if (!wheel) continue
+    const restY = (wheel.userData.restY ??= wheel.position.y) as number
+    wheel.position.y = restY - wheel.position.x * bodyRoll + wheel.position.z * bodyPitch
   }
 }
 
@@ -4131,7 +4149,7 @@ function HeroDriveVehicle({
     bodyPitchRef.current += (targetPitch - bodyPitchRef.current) * (1 - Math.exp(-9 * dt))
 
     if (suspensionGroupRef.current) {
-      suspensionGroupRef.current.position.y = visualSinkRef.current - 0.022
+      suspensionGroupRef.current.position.y = visualSinkRef.current
       suspensionGroupRef.current.rotation.order = 'YXZ'
       suspensionGroupRef.current.rotation.y = 0
       suspensionGroupRef.current.rotation.z = bodyRollRef.current + curbRollRef.current
@@ -4151,6 +4169,7 @@ function HeroDriveVehicle({
     }
     if (parts.rl) parts.rl.rotation.x = wheelSpinRef.current
     if (parts.rr) parts.rr.rotation.x = wheelSpinRef.current
+    holdWheelsToRoad(parts, bodyRollRef.current, bodyPitchRef.current)
     if (parts.steeringWheel) parts.steeringWheel.rotation.z = -visualSteer * 2.2
 
     // Update rear-tire smoke & skid mark emitter
@@ -4827,7 +4846,7 @@ function TrafficCar({
       if (visualGroupRef.current) {
         visualGroupRef.current.position.set(
           scratchPos.x,
-          supportY + groundOffsetY - 0.022,
+          supportY + groundOffsetY,
           scratchPos.z,
         )
         visualGroupRef.current.quaternion.copy(scratchQuat)
@@ -5189,7 +5208,7 @@ function TrafficCar({
     if (visualGroupRef.current) {
       visualGroupRef.current.position.set(
         scratchPos.x,
-        botYRef.current + groundOffsetY - 0.022,
+        botYRef.current + groundOffsetY,
         scratchPos.z,
       )
       visualGroupRef.current.quaternion.copy(scratchQuat)
@@ -5236,6 +5255,7 @@ function TrafficCar({
     }
     if (wheels.rl) wheels.rl.rotation.x = wheelSpinRef.current
     if (wheels.rr) wheels.rr.rotation.x = wheelSpinRef.current
+    holdWheelsToRoad(wheels, rollRef.current, pitchRef.current)
     if (wheels.steeringWheel) wheels.steeringWheel.rotation.z = -steerRef.current * 2.2
 
     const existing = trafficStatesRef.current[slotIndex]
