@@ -1,0 +1,45 @@
+ENGINES (engines/*.wav)
+
+Made from these recordings on Wikimedia Commons, licensed under CC BY 3.0
+(https://creativecommons.org/licenses/by/3.0/). Changes: short sections were cut out, pitch and
+volume were evened out, filtered, and joined into loops. This credit must ship with the game.
+
+  Abarth 500 - engine and exhaust sound (YouTube pU-hrpp625w)
+    by Calvin MotorSport (YouTube), CC BY 3.0
+    https://commons.wikimedia.org/wiki/File:Abarth_500_-_engine_and_exhaust_sound_(YouTube_pU-hrpp625w).opus
+  BMW M3 (G80) Competition with Fi Exhaust - engine and exhaust sound (YouTube qv a5bJeFPg)
+    by FiExhaust (YouTube), CC BY 3.0
+    https://commons.wikimedia.org/wiki/File%3ABMW_M3_%28G80%29_Competition_with_Fi_Exhaust_-_engine_and_exhaust_sound_%28YouTube_qv_a5bJeFPg%29.opus
+  Cadillac CT5-V Blackwing - engine and exhaust sound (YouTube Dgo5 38A-S0)
+    by Drag Racing Wheels - Forgestar - Weld - Race Stars (YouTube), CC BY 3.0
+    https://commons.wikimedia.org/wiki/File:Cadillac_CT5-V_Blackwing_-_engine_and_exhaust_sound_(YouTube_Dgo5_38A-S0).opus
+  Chevrolet Corvette C6 Z06 - engine and exhaust sound (YouTube N3I-54kjT7I)
+    by Neighborhood Car Reviews (YouTube), CC BY 3.0
+    https://commons.wikimedia.org/wiki/File%3AChevrolet_Corvette_C6_Z06_-_engine_and_exhaust_sound_%28YouTube_N3I-54kjT7I%29.opus
+  Ford Bronco (1979) - engine and exhaust sound (YouTube h49p3ivoHYI)
+    by LUNI Classic Cars (YouTube), CC BY 3.0
+    https://commons.wikimedia.org/wiki/File%3AFord_Bronco_%281979%29_-_engine_and_exhaust_sound_%28YouTube_h49p3ivoHYI%29.opus
+  Oldsmobile 442 - engine and exhaust sound (YouTube xqK8IFpMdE4)
+    by Luciano's Classics (YouTube), CC BY 3.0
+    https://commons.wikimedia.org/wiki/File:Oldsmobile_442_-_engine_and_exhaust_sound_(YouTube_xqK8IFpMdE4).opus
+  Shelby GT500 (2012) - engine and exhaust sound (YouTube Zc3gxBIXnXU)
+    by LUNI Classic Cars (YouTube), CC BY 3.0
+    https://commons.wikimedia.org/wiki/File%3AShelby_GT500_%282012%29_-_engine_and_exhaust_sound_%28YouTube_Zc3gxBIXnXU%29.opus
+
+TIRE SQUEAL (tire-squeal-loop.wav)
+
+Made from "Car tire squeal skid loop" by audible-edge (Tom Haigh), submitted by qubodup, licensed
+under CC BY 3.0. Changes: re-cut into a longer loop with varying pitch. This credit must ship too.
+  https://opengameart.org/content/car-tire-squeal-skid-loop
+
+OTHER EFFECTS (crash-*, scrape-*, pole-hit-*, glass-*, starter-crank, gear-shift)
+
+Edited and layered from sounds released under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/). USC Cinema / Sunset Editorial collection:
+  https://archive.org/details/SSE_Library_METAL
+  https://archive.org/details/SSE_Library_GLASS
+  https://archive.org/details/SSE_Library_VEHICLES
+  https://archive.org/details/GOLD_TAPE_13_13.1_Cars
+OpenGameArt:
+  https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx
+  https://opengameart.org/content/metal-impact-sounds

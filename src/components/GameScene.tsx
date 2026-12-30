@@ -75,6 +75,12 @@ import {
   type RaceBotPaceProfile,
 } from '../utils/vehiclePhysics'
 import {
+  cornerSlowdown,
+  fullLockYawRate,
+  steeringStrength,
+  stepSteering,
+} from '../utils/carHandling'
+import {
   buildVehicleLightsRig,
   updateVehicleLightsMaterials,
 } from '../utils/carLights'
@@ -2372,6 +2378,8 @@ function HeroDriveVehicle({
   )
   const autoDriftSlipRef = useRef(0)
   const steerAngleRef = useRef(0)
+  /** Steering position (-1..1) before it is shaped into a wheel angle */
+  const steerPositionRef = useRef(0)
   const wheelVisualSteerRef = useRef(0)
   const wheelSpinRef = useRef(0)
   const bodyRollRef = useRef(0)
@@ -2670,6 +2678,7 @@ function HeroDriveVehicle({
       airTimeRef.current = 0
       isAirborneRef.current = false
       driftBlendRef.current = 0
+      steerPositionRef.current = 0
       carImpactPreserveRef.current = null
       camYawRef.current = poseRef.current.yaw
       smoothChasePivotRef.current.set(
@@ -3075,6 +3084,7 @@ function HeroDriveVehicle({
         currentSpeedRef.current = 0
         lastCmdSpeedRef.current = 0
         steerAngleRef.current = 0
+        steerPositionRef.current = 0
         driftBlendRef.current = 0
         rampPitchRef.current = 0
         airTimeRef.current = 0
@@ -3199,18 +3209,12 @@ function HeroDriveVehicle({
         racingAudio.playNitroActivate(nitroStep.activatedFromPad)
       }
 
-      // Smooth analog-feeling steering curve + continuous drift grip (no jerky cliff)
-      const handlingNorm = dynamics.handlingNorm
-      const speedNorm = Math.min(1, Math.abs(forwardSpeed) / 5.5)
+      // Tuned for the maps' tight bends: taps make small corrections, holds reach full lock fast
+      steerPositionRef.current = stepSteering(steerPositionRef.current, steerInput, forwardSpeed, dt)
+      const steerRatio = steeringStrength(steerPositionRef.current)
       const maxSteerRad =
         dynamics.maxSteerRad / (1 + Math.pow(Math.abs(forwardSpeed) / 72, 1.15))
-      const steerRate =
-        Math.abs(steerInput) > 0.05
-          ? dynamics.steerResponseRate - Math.min(1.6, Math.abs(forwardSpeed) / 34)
-          : dynamics.steerReturnRate
-      steerAngleRef.current +=
-        (steerInput * maxSteerRad - steerAngleRef.current) * (1 - Math.exp(-steerRate * dt))
-      const steerRatio = Math.max(-1, Math.min(1, steerAngleRef.current / Math.max(0.01, maxSteerRad)))
+      steerAngleRef.current = steerRatio * maxSteerRad
 
       const targetDriftBlend = handbrake ? 1 : 0
       driftBlendRef.current += (targetDriftBlend - driftBlendRef.current) * (1 - Math.exp(-8.5 * dt))
@@ -3294,15 +3298,16 @@ function HeroDriveVehicle({
       }
 
       // Consistent cornering turn rate across all speeds with smooth weight-transfer turn-in
-      const brakeTurnBonus = accelInput < 0 && !handbrake ? 1.1 : 1.0
+      const brakeTurnBonus = accelInput < 0 && !handbrake ? 1.15 : 1.0
       const driftTurnBoost = 1 + driftBlend * dynamics.driftTurnFactor + (handbrake ? 0.16 : 0)
       const steerSign = forwardSpeed >= -0.5 ? 1 : -1
-      const baseMaxYaw = dynamics.baseMaxYawRate
-      const highSpeedYawScale =
-        1 - Math.min(0.28, Math.max(0, Math.abs(forwardSpeed) - 24) * (0.0085 - handlingNorm * 0.0022))
       const yawRate = airborneNow
         ? steerInput * 0.22
-        : steerRatio * baseMaxYaw * highSpeedYawScale * speedNorm * driftTurnBoost * brakeTurnBonus * steerSign
+        : steerRatio * fullLockYawRate(dynamics, forwardSpeed) * driftTurnBoost * brakeTurnBonus * steerSign
+      if (!airborneNow) {
+        // Ease off in tight held corners so the car stays on the road; drifts keep their speed
+        forwardSpeed -= cornerSlowdown(steerRatio, forwardSpeed) * (1 - driftBlend) * dt
+      }
       headingRef.current += yawRate * dt
 
       const newFwdX = Math.sin(headingRef.current)
@@ -4040,7 +4045,7 @@ function HeroDriveVehicle({
         }
 
         // Look slightly level through the wide windshield with smooth apex gaze
-        const apexLookX = steerAngleRef.current * 2.8
+        const apexLookX = wheelVisualSteerRef.current * 2.8
         scratchLookTarget
           .set(cockpitAnchor.x + apexLookX, cockpitAnchor.y - 0.05, cockpitAnchor.z + 24)
           .applyQuaternion(cockpitSuspQuat)
@@ -4393,7 +4398,6 @@ function HeroDriveVehicle({
                 midPt,
                 Math.max(speedNow, 12),
               )
-              racingAudio.playCrash(Math.max(speedNow, 10), 'car')
               racingAudio.playCarHorn({
                 reason: 'crash',
                 pan: Math.max(-0.85, Math.min(0.85, -leftDot * 0.65)),
@@ -4409,6 +4413,11 @@ function HeroDriveVehicle({
               const relSpeed = Math.hypot(
                 velXZRef.current.x - otherVel.x,
                 velXZRef.current.z - otherVel.z,
+              )
+              racingAudio.playCrash(
+                relSpeed * (0.45 + 0.55 * impactAlignment),
+                'car',
+                impactAlignment < 0.4,
               )
               const crashDamage = Math.min(
                 48,
@@ -4455,13 +4464,14 @@ function HeroDriveVehicle({
               getColliderSurface(col) === 'barrier'
 
             let bestToi = 99
+            let wallImpactSpeed = speedNow * 0.6
             let hitWorld = {
               x: curPos.x + fX * 1.4,
               y: curPos.y + 0.55,
               z: curPos.z + fZ * 1.4,
             }
             for (const d of probeDirs) {
-              const h = world.castRay(
+              const h = world.castRayAndGetNormal(
                 new rapier.Ray(rayOrigin, d),
                 3.2,
                 true,
@@ -4473,6 +4483,9 @@ function HeroDriveVehicle({
               )
               if (h && h.timeOfImpact < bestToi) {
                 bestToi = h.timeOfImpact
+                wallImpactSpeed = Math.abs(
+                  velXZRef.current.x * h.normal.x + velXZRef.current.z * h.normal.z,
+                )
                 hitWorld = {
                   x: rayOrigin.x + d.x * bestToi,
                   y: rayOrigin.y,
@@ -4483,7 +4496,7 @@ function HeroDriveVehicle({
 
             const prevGlassStage = damageRig.glassStage
             triggerWorldImpactDamage(damageRig, curPos, carYaw, hitWorld, speedNow)
-            racingAudio.playCrash(speedNow, 'barrier')
+            racingAudio.playCrash(wallImpactSpeed, 'barrier', wallImpactSpeed < speedNow * 0.4)
             if (damageRig.glassStage > prevGlassStage) {
               racingAudio.playGlassCrack(damageRig.glassStage === 2)
             }

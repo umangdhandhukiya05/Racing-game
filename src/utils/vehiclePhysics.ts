@@ -24,9 +24,6 @@ export interface VehicleDynamics {
   rollingResistMs2: number
   /** Base yaw angular velocity limit (rad/s) */
   baseMaxYawRate: number
-  /** Steering lock responsiveness & return rates (1/s), scaled by handling tier */
-  steerResponseRate: number
-  steerReturnRate: number
   /** Max front wheel steering lock at low speed (rad) */
   maxSteerRad: number
   /** Normal driving lateral tire grip decay rate (1/s) */
@@ -89,10 +86,8 @@ export function computeVehicleDynamics(vehicle: VehicleConfig): VehicleDynamics 
     aeroDragCoeff,
     rollingResistMs2,
     baseMaxYawRate: 1.66 + handlingNorm * 0.46,
-    steerResponseRate: 8.2 + handlingNorm * 2.8,
-    steerReturnRate: 12.5 + handlingNorm * 2.5,
     maxSteerRad: 0.52 + handlingNorm * 0.08,
-    normalLateralGrip: 14.0 + handlingNorm * 4.5,
+    normalLateralGrip: 17.0 + handlingNorm * 4.5,
     driftLateralGrip: 2.25 + (1 - driftNorm) * 1.15,
     driftTurnFactor: 0.15 + driftNorm * 0.16,
     driftThrottleLoss: 0.09 - driftNorm * 0.065,
