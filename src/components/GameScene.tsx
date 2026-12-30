@@ -1224,6 +1224,10 @@ const ClassicMap = memo(function ClassicMap({
           )
         obj.castShadow = !isFoliageOrGround
         obj.receiveShadow = true
+        // The model's painted lines hover up to 7 cm over its 0-3 cm asphalt, so tyres cut
+        // through them. Lay them just above the highest part of the road.
+        if (selfName === 'Center_Line' || selfName === 'Lane_Dashes') obj.position.y = -0.036
+        else if (selfName === 'Edge_Lines') obj.position.y = -0.026
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
         for (const mat of mats) {
           if (!(mat instanceof MeshStandardMaterial) || fixedMaterials.has(mat)) continue
