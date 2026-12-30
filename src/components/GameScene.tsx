@@ -1669,7 +1669,9 @@ const ClassicMap = memo(function ClassicMap({
     }
     liveHudTelemetry.ramps = rampCoords
 
-    const boostPads = generateTrackBoostPads(trackCurve, rampCoords)
+    // Each track model has its asphalt at a different height
+    const padY = track.isBlossomCircuit ? 0.028 : track.isTunnelCircuit ? 0.06 : 0.108
+    const boostPads = generateTrackBoostPads(trackCurve, rampCoords, padY)
     liveHudTelemetry.boostPads = boostPads.map((p) => ({ x: p.position[0], z: p.position[2] }))
     onBoostPadsReady(boostPads)
 

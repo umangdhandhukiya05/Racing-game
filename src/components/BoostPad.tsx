@@ -45,6 +45,8 @@ const TRACK_PAD_BLUEPRINTS: PadRouteBlueprint[] = [
 export function generateTrackBoostPads(
   curve: CatmullRomCurve3,
   rampCenters: Array<{ x: number; z: number }>,
+  /** Height of the pad origin, just above this track's asphalt so the pad lies on it. */
+  padY: number,
 ): BoostPadConfig[] {
   const worldUp = new Vector3(0, 1, 0)
   const right = new Vector3()
@@ -66,7 +68,7 @@ export function generateTrackBoostPads(
       shiftedPt.addScaledVector(right, bp.lateralOffset)
       pads.push({
         id: `boost-pad-${idx}`,
-        position: [shiftedPt.x, 0.108, shiftedPt.z],
+        position: [shiftedPt.x, padY, shiftedPt.z],
         rotationY: Math.atan2(shiftedTan.x, shiftedTan.z),
         width: bp.width,
         length: bp.length,
@@ -78,7 +80,7 @@ export function generateTrackBoostPads(
 
     pads.push({
       id: `boost-pad-${idx}`,
-      position: [pt.x, 0.108, pt.z],
+      position: [pt.x, padY, pt.z],
       rotationY: Math.atan2(tan.x, tan.z),
       width: bp.width,
       length: bp.length,
