@@ -827,3 +827,168 @@
     display: none;
   }
 }
+
+/* Phones held sideways */
+@media (max-height: 520px) and (orientation: landscape) {
+  .inventory-page {
+    padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    gap: 6px;
+  }
+
+  .inventory-page__top {
+    flex-wrap: nowrap;
+  }
+
+  .inventory-page__sound-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .inventory-page__back {
+    padding: 7px 10px;
+    font-size: 0.62rem;
+  }
+
+  .inventory-page__heading {
+    font-size: 0.76rem;
+  }
+
+  .inventory-page__credits-pill {
+    padding: 4px 10px 4px 8px;
+  }
+
+  .inventory-page__filters {
+    padding: 2px;
+  }
+
+  .inventory-page__filter-btn {
+    padding: 5px 8px;
+    font-size: 0.56rem;
+  }
+
+  .inventory-page__middle {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .inventory-page__info-card {
+    width: min(210px, 30vw);
+    max-height: 100%;
+    overflow-y: auto;
+    padding: 8px 10px;
+  }
+
+  .inventory-page__cat {
+    font-size: 0.52rem;
+    margin-bottom: 2px;
+  }
+
+  .inventory-page__name {
+    font-size: 0.86rem;
+    margin-bottom: 6px;
+  }
+
+  .inventory-page__stats {
+    gap: 5px;
+  }
+
+  .inventory-page__stat-meta {
+    font-size: 0.62rem;
+  }
+
+  .inventory-page__spec-strip {
+    font-size: 0.52rem;
+    padding-top: 4px;
+  }
+
+  .inventory-page__paint-card {
+    width: 140px;
+    padding: 8px 10px;
+  }
+
+  .inventory-page__paint-title {
+    font-size: 0.8rem;
+    margin-bottom: 0;
+  }
+
+  .inventory-page__paint-active {
+    font-size: 0.64rem;
+  }
+
+  .inventory-page__paint-cost {
+    font-size: 0.5rem;
+    margin-bottom: 6px;
+  }
+
+  .inventory-page__swatches {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .inventory-page__swatch {
+    width: 34px;
+    height: 34px;
+  }
+
+  .inventory-page__swatch-price,
+  .inventory-page__swatch-stock {
+    font-size: 0.42rem;
+    padding: 0 2px;
+  }
+
+  .inventory-page__showroom-lock {
+    zoom: 0.62;
+  }
+
+  .inventory-page__bottom {
+    gap: 5px;
+  }
+
+  .inventory-page__nav-arrow {
+    width: 34px;
+    height: 46px;
+  }
+
+  .inventory-page__carousel {
+    gap: 6px;
+    padding: 4px 2px 2px;
+    max-width: calc(100% - 88px);
+  }
+
+  .inventory-page__card {
+    flex-basis: 130px;
+    gap: 2px;
+    padding: 5px 8px;
+  }
+
+  .inventory-page__card-kind {
+    font-size: 0.5rem;
+  }
+
+  .inventory-page__card-name {
+    font-size: 0.68rem;
+  }
+
+  .inventory-page__card-equipped,
+  .inventory-page__card-locked-chip {
+    font-size: 0.46rem;
+    padding: 1px 5px;
+  }
+
+  .inventory-page__equip-btn {
+    padding: 8px 20px;
+    font-size: 0.7rem;
+  }
+
+  .inventory-page__hint {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .inventory-page__sound-key,
+  .inventory-page__hint {
+    display: none;
+  }
+}

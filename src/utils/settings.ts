@@ -1,0 +1,81 @@
+/** Player options that are kept between visits. */
+
+export type GraphicsQuality = 'low' | 'medium' | 'high'
+export type ButtonSize = 'small' | 'medium' | 'large'
+/** Which side of a phone screen holds gas and brake. Steering takes the other side. */
+export type PedalSide = 'right' | 'left'
+
+export interface GameSettings {
+  graphics: GraphicsQuality
+  /** Volumes are whole percentages, 0 to 100 */
+  masterVolume: number
+  musicVolume: number
+  effectsVolume: number
+  buttonSize: ButtonSize
+  pedalSide: PedalSide
+}
+
+export const GRAPHICS_PRESETS: Record<
+  GraphicsQuality,
+  { dpr: number | [number, number]; shadowMapSize: number }
+> = {
+  low: { dpr: 0.85, shadowMapSize: 0 }, // 0 turns shadows off
+  medium: { dpr: [1, 1.5], shadowMapSize: 1024 },
+  high: { dpr: [1, 2], shadowMapSize: 2048 },
+}
+
+export const BUTTON_SCALES: Record<ButtonSize, number> = {
+  small: 0.85,
+  medium: 1,
+  large: 1.2,
+}
+
+const SETTINGS_KEY = 'zigrace.settings'
+
+/** Phones start on medium: they render fewer pixels and have less to spend on shadows. */
+export function defaultSettings(isTouch: boolean): GameSettings {
+  return {
+    graphics: isTouch ? 'medium' : 'high',
+    masterVolume: 100,
+    musicVolume: 100,
+    effectsVolume: 100,
+    buttonSize: 'medium',
+    pedalSide: 'right',
+  }
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? (value as T) : fallback
+}
+
+function percent(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(Math.max(0, Math.min(100, value)))
+    : fallback
+}
+
+/** Anything missing or unreadable in storage falls back to its default, one field at a time. */
+export function loadSettings(isTouch: boolean): GameSettings {
+  const fallback = defaultSettings(isTouch)
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? '{}') ?? {}
+    return {
+      graphics: oneOf(saved.graphics, ['low', 'medium', 'high'], fallback.graphics),
+      masterVolume: percent(saved.masterVolume, fallback.masterVolume),
+      musicVolume: percent(saved.musicVolume, fallback.musicVolume),
+      effectsVolume: percent(saved.effectsVolume, fallback.effectsVolume),
+      buttonSize: oneOf(saved.buttonSize, ['small', 'medium', 'large'], fallback.buttonSize),
+      pedalSide: oneOf(saved.pedalSide, ['right', 'left'], fallback.pedalSide),
+    }
+  } catch {
+    return fallback
+  }
+}
+
+export function saveSettings(settings: GameSettings): void {
+  try {
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+  } catch {
+    // Private browsing: the choices just are not remembered
+  }
+}

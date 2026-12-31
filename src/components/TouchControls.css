@@ -1,0 +1,634 @@
+/* On-screen controls and the race HUD layout for touch screens.
+   Sizes are in --u: one unit is a CSS pixel on a 390px-high phone, scaled to the screen. */
+
+.drive-hud--touch {
+  --u: clamp(0.86px, calc(100vmin / 390), 1.4px);
+  /* The same unit for the driving buttons, stretched by the button size setting */
+  --b: calc(var(--u) * var(--btn-scale, 1));
+  --edge-top: max(calc(10 * var(--u)), env(safe-area-inset-top));
+  --edge-right: max(calc(14 * var(--u)), env(safe-area-inset-right));
+  --edge-bottom: max(calc(28 * var(--u)), env(safe-area-inset-bottom));
+  --edge-left: max(calc(20 * var(--u)), env(safe-area-inset-left));
+  /* Same black glass and red as the menus and desktop HUD */
+  --panel: rgba(8, 10, 14, 0.82);
+  --face: #0b0d12;
+  --line: rgba(239, 68, 68, 0.75);
+  --accent: #ef4444;
+  padding: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.drive-hud--touch .drive-hud__right-top,
+.drive-hud--touch .drive-hud__key-hints,
+.drive-hud--touch .drive-hud__drift {
+  display: none;
+}
+
+/* ---------- Pause and reset ---------- */
+
+.drive-hud--touch .drive-hud__menu-btn,
+.touch-reset {
+  position: fixed;
+  top: var(--edge-top);
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  background: var(--panel);
+  color: #ffffff;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* Left of the combo badge */
+.touch-reset {
+  right: calc(var(--edge-right) + 104 * var(--u));
+}
+
+.drive-hud--touch .drive-hud__menu-btn {
+  right: calc(var(--edge-right) + 104 * var(--u) + 44px);
+}
+
+/* ---------- Race stats bar ---------- */
+
+.drive-hud--touch .drive-hud__mode-stats,
+.drive-hud--touch .nitro-meter {
+  --cut: polygon(
+    12px 0,
+    calc(100% - 12px) 0,
+    100% 50%,
+    calc(100% - 12px) 100%,
+    12px 100%,
+    0 50%
+  );
+  background: var(--line);
+  clip-path: var(--cut);
+}
+
+/* Dark face inside the angled outline */
+.drive-hud--touch .drive-hud__mode-stats::before,
+.drive-hud--touch .nitro-meter::before {
+  content: '';
+  position: absolute;
+  inset: 1.5px;
+  z-index: -1;
+  background: var(--face);
+  clip-path: var(--cut);
+}
+
+.drive-hud--touch .drive-hud__mode-stats {
+  position: fixed;
+  top: var(--edge-top);
+  left: 50%;
+  transform: translateX(-50%);
+  flex-wrap: nowrap;
+  gap: 0;
+  height: calc(28 * var(--u));
+  padding: 0 calc(16 * var(--u));
+}
+
+.drive-hud--touch .drive-hud__stat-pill {
+  height: 100%;
+  align-items: center;
+  gap: calc(6 * var(--u));
+  padding: 0 calc(14 * var(--u));
+  border: none;
+  border-radius: 0;
+  background: none;
+  backdrop-filter: none;
+  white-space: nowrap;
+  font-style: italic;
+}
+
+.drive-hud--touch .drive-hud__stat-pill + .drive-hud__stat-pill {
+  border-left: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.drive-hud--touch .drive-hud__stat-label {
+  color: #f87171;
+  font-size: calc(9.5 * var(--u));
+  letter-spacing: 0.04em;
+}
+
+.drive-hud--touch .drive-hud__stat-val {
+  font-size: calc(13 * var(--u));
+}
+
+.drive-hud--touch .drive-hud__stat-val b {
+  font-size: 1.15em;
+}
+
+.drive-hud--touch .drive-hud__damage-bar {
+  width: calc(26 * var(--u));
+}
+
+/* ---------- Nitro bar ---------- */
+
+.drive-hud--touch .drive-hud__gauges-right {
+  display: contents;
+}
+
+.drive-hud--touch .nitro-meter {
+  position: fixed;
+  top: calc(var(--edge-top) + 34 * var(--u));
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: calc(176 * var(--u));
+  padding: calc(4 * var(--u)) calc(16 * var(--u)) calc(6 * var(--u));
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.drive-hud--touch .nitro-meter__header {
+  margin-bottom: calc(3 * var(--u));
+}
+
+.drive-hud--touch .nitro-meter__title {
+  font-size: calc(8.5 * var(--u));
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.drive-hud--touch .nitro-meter__status {
+  display: none;
+}
+
+.drive-hud--touch .nitro-meter__pct {
+  font-size: calc(9.5 * var(--u));
+}
+
+.drive-hud--touch .nitro-meter__track {
+  height: calc(6 * var(--u));
+}
+
+.drive-hud--touch .nitro-meter__fill {
+  background: linear-gradient(90deg, #991b1b, #ef4444);
+}
+
+.drive-hud--touch .nitro-meter--active .nitro-meter__fill {
+  background: linear-gradient(90deg, #dc2626 0%, #f87171 55%, #fee2e2 100%);
+}
+
+.drive-hud--touch .nitro-meter--cooldown .nitro-meter__fill {
+  background: linear-gradient(90deg, #b45309, #f59e0b);
+}
+
+/* ---------- Combo badge, top right ---------- */
+
+.drive-hud--touch .combo-hud {
+  position: fixed;
+  top: calc(var(--edge-top) + 10 * var(--u));
+  right: var(--edge-right);
+  width: calc(92 * var(--u));
+  padding: calc(3 * var(--u)) calc(10 * var(--u)) calc(5 * var(--u));
+  background: var(--panel);
+  clip-path: polygon(12% 0, 100% 0, 88% 100%, 0 100%);
+  text-align: center;
+}
+
+.drive-hud--touch .combo-hud__row {
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: 0;
+  margin-bottom: calc(2 * var(--u));
+}
+
+.drive-hud--touch .combo-hud__label {
+  color: #ffffff;
+  font-size: calc(8.5 * var(--u));
+  font-style: italic;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.drive-hud--touch .combo-hud__mult {
+  color: #ffd23f;
+  font-size: calc(19 * var(--u));
+  line-height: 1.05;
+}
+
+.drive-hud--touch .combo-hud__track {
+  width: 70%;
+  height: 2px;
+  margin-inline: auto;
+}
+
+/* ---------- Banner ---------- */
+
+.drive-hud--touch .drive-hud__reward-toast {
+  position: fixed;
+  top: 33%;
+  left: 0;
+  right: 0;
+  width: fit-content;
+  max-width: 70vw;
+  margin-inline: auto;
+  padding: calc(4 * var(--u)) calc(30 * var(--u));
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(8, 10, 14, 0.82) 16%,
+    rgba(8, 10, 14, 0.82) 84%,
+    transparent
+  );
+  font-size: calc(14 * var(--u));
+  letter-spacing: 0.06em;
+}
+
+.drive-hud--touch .drive-hud__reward-toast--nitro {
+  color: #fecaca;
+  text-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.96),
+    0 0 22px rgba(239, 68, 68, 0.72);
+}
+
+.drive-hud--touch .drive-hud__reward-toast::before {
+  content: '❮❮❮';
+  margin-right: calc(12 * var(--u));
+  letter-spacing: -0.2em;
+}
+
+.drive-hud--touch .drive-hud__reward-toast::after {
+  content: '❯❯❯';
+  margin-left: calc(12 * var(--u));
+  letter-spacing: -0.2em;
+}
+
+/* ---------- Minimap and speedometer ---------- */
+
+.drive-hud--touch .drive-hud__gauges-left {
+  position: fixed;
+  top: var(--edge-top);
+  left: var(--edge-left);
+}
+
+.drive-hud--touch .minimap-radar {
+  transform: none;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 14px rgba(239, 68, 68, 0.55);
+}
+
+.touch-speedo {
+  position: fixed;
+  left: var(--edge-left);
+  bottom: calc(var(--edge-bottom) + 76 * var(--b));
+  width: calc(124 * var(--u));
+  height: calc(124 * var(--u));
+}
+
+.touch-speedo__disc {
+  fill: var(--panel);
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+
+.touch-speedo__band {
+  fill: none;
+  stroke-width: 11;
+}
+
+.touch-speedo__band--low {
+  stroke: #7f1d1d;
+}
+
+.touch-speedo__band--high {
+  stroke: var(--accent);
+  filter: drop-shadow(0 0 5px var(--accent));
+}
+
+.touch-speedo__ticks {
+  fill: none;
+  stroke: rgba(226, 232, 240, 0.55);
+  stroke-width: 6;
+  stroke-dasharray: 2 21;
+}
+
+.touch-speedo__revs {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 3.5;
+}
+
+.touch-speedo text {
+  text-anchor: middle;
+  fill: #ffffff;
+  font-family: 'Chakra Petch', 'Orbitron', sans-serif;
+  font-style: italic;
+  font-weight: 700;
+}
+
+.touch-speedo__speed {
+  font-size: 58px;
+  font-variant-numeric: tabular-nums;
+}
+
+.touch-speedo__unit {
+  font-size: 17px;
+}
+
+.touch-speedo__gearbox {
+  fill: var(--face);
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+
+.touch-speedo text.touch-speedo__gear {
+  font-size: 30px;
+}
+
+.touch-speedo text.touch-speedo__caption {
+  font-size: 13px;
+}
+
+/* ---------- Driving buttons ---------- */
+
+.touch-steer,
+.touch-pedals,
+.touch-btn {
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.touch-steer {
+  position: fixed;
+  left: var(--edge-left);
+  bottom: var(--edge-bottom);
+  display: flex;
+  gap: calc(12 * var(--b));
+}
+
+.touch-pedals {
+  position: fixed;
+  right: var(--edge-right);
+  bottom: var(--edge-bottom);
+  display: flex;
+  align-items: flex-end;
+  gap: calc(26 * var(--b));
+}
+
+.touch-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5 * var(--b));
+  border: 2px solid var(--line);
+  border-radius: calc(16 * var(--b));
+  background: linear-gradient(180deg, rgba(34, 36, 43, 0.84), rgba(8, 10, 14, 0.86));
+  color: #ffffff;
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: calc(10 * var(--b));
+  font-style: italic;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transition: transform 0.06s ease;
+}
+
+.touch-btn[data-pressed] {
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.94), rgba(153, 27, 27, 0.94));
+  border-color: #fecaca;
+  transform: scale(0.94);
+}
+
+.touch-btn svg {
+  pointer-events: none;
+}
+
+.touch-btn--left,
+.touch-btn--right {
+  width: calc(90 * var(--b));
+  height: calc(62 * var(--b));
+}
+
+.touch-btn--left svg,
+.touch-btn--right svg {
+  height: 58%;
+}
+
+.touch-btn--brake {
+  width: calc(64 * var(--b));
+  height: calc(64 * var(--b));
+}
+
+.touch-btn--brake svg {
+  width: 62%;
+}
+
+.touch-btn--gas {
+  width: calc(70 * var(--b));
+  height: calc(86 * var(--b));
+}
+
+.touch-btn--gas svg {
+  width: 54%;
+  height: 54%;
+}
+
+.touch-btn--nitro {
+  position: fixed;
+  right: var(--edge-right);
+  bottom: calc(var(--edge-bottom) + 108 * var(--b));
+  width: calc(74 * var(--b));
+  height: calc(74 * var(--b));
+  gap: calc(2 * var(--b));
+  border-radius: 50%;
+  border-color: var(--accent);
+  box-shadow:
+    0 0 16px rgba(239, 68, 68, 0.75),
+    inset 0 0 14px rgba(239, 68, 68, 0.55);
+}
+
+.touch-btn--nitro svg {
+  width: 52%;
+  height: 52%;
+}
+
+/* ---------- Left-handed layout: pedals on the left, steering on the right ---------- */
+
+.drive-hud--lefty .touch-steer {
+  left: auto;
+  right: var(--edge-right);
+}
+
+.drive-hud--lefty .touch-pedals {
+  right: auto;
+  left: var(--edge-left);
+  flex-direction: row-reverse;
+}
+
+.drive-hud--lefty .touch-btn--nitro {
+  right: auto;
+  left: var(--edge-left);
+}
+
+.drive-hud--lefty .touch-speedo {
+  left: auto;
+  right: var(--edge-right);
+}
+
+/* ---------- Narrow phones and tablets ---------- */
+
+/* No room beside the stats bar: pause and reset drop below the combo badge */
+@media (max-width: 800px) {
+  .touch-reset,
+  .drive-hud--touch .drive-hud__menu-btn {
+    top: calc(var(--edge-top) + 58 * var(--u));
+  }
+
+  .touch-reset {
+    right: var(--edge-right);
+  }
+
+  .drive-hud--touch .drive-hud__menu-btn {
+    right: calc(var(--edge-right) + 44px);
+  }
+
+  .drive-hud--touch .drive-hud__stat-pill {
+    gap: calc(4 * var(--u));
+    padding: 0 calc(5 * var(--u));
+  }
+
+  .drive-hud--touch .drive-hud__stat-label {
+    font-size: calc(8.5 * var(--u));
+    letter-spacing: 0;
+  }
+
+  /* The stats bar has to fit between the minimap and the badge; the % says enough */
+  .drive-hud--touch .drive-hud__damage-bar {
+    display: none;
+  }
+}
+
+.drive-hud--touch .drive-hud__standings {
+  top: calc(var(--edge-top) + 110px);
+  right: var(--edge-right);
+}
+
+@media (max-height: 560px) {
+  /* A phone has no room for the list; the POS pill already shows your place */
+  .drive-hud--touch .drive-hud__standings {
+    display: none;
+  }
+}
+
+.drive-hud__pause-options {
+  flex-wrap: wrap;
+}
+
+.drive-hud__pause-options .drive-hud__results-btn {
+  flex: 1 1 130px;
+}
+
+/* Short screens: pause and result cards have to fit or scroll */
+@media (max-height: 560px) {
+  .drive-hud__results-backdrop {
+    padding: 8px;
+  }
+
+  .drive-hud__results-card {
+    width: min(560px, 100%);
+    max-height: 100%;
+    overflow-y: auto;
+    touch-action: pan-y;
+    padding: 12px 16px;
+    gap: 7px;
+  }
+
+  .drive-hud__results-title,
+  .drive-hud__gameover-title {
+    font-size: 1.4rem;
+  }
+
+  .drive-hud__results-table {
+    gap: 3px;
+    margin-top: 0;
+  }
+
+  .drive-hud__results-row {
+    padding: 3px 10px;
+    font-size: 0.74rem;
+  }
+
+  .drive-hud__results-payout {
+    padding: 5px 10px;
+  }
+
+  .drive-hud__results-actions {
+    margin-top: 0;
+    position: sticky;
+    bottom: -12px;
+    padding: 4px 0;
+    background: #0b0e14;
+  }
+
+  .drive-hud__results-btn {
+    padding: 9px 10px;
+    font-size: 0.68rem;
+  }
+}
+
+.rotate-prompt {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  background: rgba(5, 6, 10, 0.97);
+  color: #ffffff;
+  font-family: 'Orbitron', sans-serif;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.rotate-prompt__icon {
+  width: 46px;
+  height: 80px;
+  border: 3px solid #f87171;
+  border-radius: 10px;
+  animation: rotatePhone 1.8s ease-in-out infinite;
+}
+
+@keyframes rotatePhone {
+  0%,
+  20% {
+    transform: rotate(0deg);
+  }
+  70%,
+  100% {
+    transform: rotate(-90deg);
+  }
+}
+
+.install-tip {
+  position: fixed;
+  bottom: max(8px, env(safe-area-inset-bottom));
+  right: max(10px, env(safe-area-inset-right));
+  z-index: 33;
+  max-width: 260px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(8, 10, 14, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #d4d4d8;
+  font-size: 0.68rem;
+  line-height: 1.35;
+  pointer-events: none;
+}

@@ -34,6 +34,12 @@ const STORAGE_MUTED_KEY = 'zig-race-muted'
 // Comfortable, low-loudness master output so quiet idle starts soft and speed builds cleanly
 const MASTER_VOLUME = 0.22
 
+export interface AudioVolumes {
+  master: number
+  music: number
+  effects: number
+}
+
 export interface AudioFrameInput {
   active: boolean
   vehicleId: VehicleId
@@ -55,6 +61,10 @@ export interface AudioFrameInput {
 class RacingAudioEngine {
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
+  // Everything but the menu music runs through effects; the two have their own sliders
+  private effectsGain: GainNode | null = null
+  private musicLevelGain: GainNode | null = null
+  private volumes: AudioVolumes = { master: 1, music: 1, effects: 1 }
   private activeGateGain: GainNode | null = null
 
   private engine: EngineVoice | null = null
@@ -127,8 +137,22 @@ class RacingAudioEngine {
       // Ignore storage access errors
     }
     if (this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(nextMuted ? 0 : MASTER_VOLUME, this.ctx.currentTime, 0.05)
+      this.masterGain.gain.setTargetAtTime(this.masterLevel(), this.ctx.currentTime, 0.05)
     }
+  }
+
+  /** Player's sliders, each 0..1 of the designed loudness */
+  public setVolumes(next: AudioVolumes): void {
+    this.volumes = { ...next }
+    if (!this.ctx) return
+    const now = this.ctx.currentTime
+    this.masterGain?.gain.setTargetAtTime(this.masterLevel(), now, 0.05)
+    this.effectsGain?.gain.setTargetAtTime(next.effects, now, 0.05)
+    this.musicLevelGain?.gain.setTargetAtTime(next.music, now, 0.05)
+  }
+
+  private masterLevel(): number {
+    return this.muted ? 0 : MASTER_VOLUME * this.volumes.master
   }
 
   public toggleMuted(): boolean {
@@ -172,16 +196,21 @@ class RacingAudioEngine {
       compressor.release.setValueAtTime(0.22, ctx.currentTime)
 
       const master = ctx.createGain()
-      master.gain.setValueAtTime(this.muted ? 0 : MASTER_VOLUME, ctx.currentTime)
+      master.gain.setValueAtTime(this.masterLevel(), ctx.currentTime)
+
+      const effects = ctx.createGain()
+      effects.gain.setValueAtTime(this.volumes.effects, ctx.currentTime)
 
       const gate = ctx.createGain()
       gate.gain.setValueAtTime(0, ctx.currentTime)
 
-      compressor.connect(master)
+      compressor.connect(effects)
+      effects.connect(master)
       master.connect(ctx.destination)
       gate.connect(compressor)
 
       this.masterGain = master
+      this.effectsGain = effects
       this.activeGateGain = gate
 
       this.pinkNoiseBuffer = this.createPinkNoiseBuffer(ctx, 2.5)
@@ -209,8 +238,11 @@ class RacingAudioEngine {
     // Dedicated smooth bus for the lobby racing theme music
     const musicBus = ctx.createGain()
     musicBus.gain.setValueAtTime(this.lobbyAmbienceTarget ? 0.52 : 0, ctx.currentTime)
-    musicBus.connect(destination)
+    const musicLevel = ctx.createGain()
+    musicLevel.gain.setValueAtTime(this.volumes.music, ctx.currentTime)
+    musicBus.connect(musicLevel).connect(destination)
     this.lobbyMusicGain = musicBus
+    this.musicLevelGain = musicLevel
 
     // Subtle harmonic chord pad voices underlying the rhythmic racing theme
     const padFilter = ctx.createBiquadFilter()
@@ -752,7 +784,7 @@ class RacingAudioEngine {
 
   public playCountdownPip(isGo: boolean): void {
     const ctx = this.unlock()
-    if (!ctx || !this.masterGain || this.muted) return
+    if (!ctx || !this.effectsGain || this.muted) return
     const now = ctx.currentTime
 
     if (!isGo) {
@@ -762,7 +794,7 @@ class RacingAudioEngine {
       const g = ctx.createGain()
       g.gain.setValueAtTime(0.24, now)
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.16)
-      osc.connect(g).connect(this.masterGain)
+      osc.connect(g).connect(this.effectsGain)
       osc.start(now)
       osc.stop(now + 0.18)
     } else {
@@ -773,7 +805,7 @@ class RacingAudioEngine {
         const g = ctx.createGain()
         g.gain.setValueAtTime(0.2, now)
         g.gain.exponentialRampToValueAtTime(0.001, now + 0.36)
-        osc.connect(g).connect(this.masterGain)
+        osc.connect(g).connect(this.effectsGain)
         osc.start(now)
         osc.stop(now + 0.4)
       }
@@ -1002,7 +1034,7 @@ class RacingAudioEngine {
 
   public playLapChime(isVictory = false): void {
     const ctx = this.ctx
-    if (!ctx || !this.masterGain || this.muted) return
+    if (!ctx || !this.effectsGain || this.muted) return
     const now = ctx.currentTime
     const notes = isVictory ? [523.25, 659.25, 783.99, 1046.5] : [587.33, 880]
 
@@ -1014,13 +1046,13 @@ class RacingAudioEngine {
       const g = ctx.createGain()
       g.gain.setValueAtTime(0.16, t0)
       g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.26)
-      osc.connect(g).connect(this.masterGain!)
+      osc.connect(g).connect(this.effectsGain!)
       osc.start(t0)
       osc.stop(t0 + 0.28)
     })
   }
 
-  private playClickBuffer(ctx: AudioContext, master: GainNode, buf: AudioBuffer, rate = 1): void {
+  private playClickBuffer(ctx: AudioContext, destination: GainNode, buf: AudioBuffer, rate = 1): void {
     const now = ctx.currentTime
     const src = ctx.createBufferSource()
     src.buffer = buf
@@ -1028,24 +1060,24 @@ class RacingAudioEngine {
 
     const g = ctx.createGain()
     g.gain.setValueAtTime(0.36, now)
-    src.connect(g).connect(master)
+    src.connect(g).connect(destination)
     src.start(now, 0)
   }
 
   public playUiClick(playbackRate = 1): void {
     const ctx = this.unlock()
-    if (!ctx || !this.masterGain || this.muted) return
-    const master = this.masterGain
+    if (!ctx || !this.effectsGain || this.muted) return
+    const effects = this.effectsGain
 
     if (this.uiClickBuffer) {
-      this.playClickBuffer(ctx, master, this.uiClickBuffer, playbackRate)
+      this.playClickBuffer(ctx, effects, this.uiClickBuffer, playbackRate)
       return
     }
 
     if (this.uiClickDecodePromise) {
       void this.uiClickDecodePromise.then((decoded) => {
-        if (decoded && !this.muted && this.ctx && this.masterGain) {
-          this.playClickBuffer(this.ctx, this.masterGain, decoded, playbackRate)
+        if (decoded && !this.muted && this.ctx && this.effectsGain) {
+          this.playClickBuffer(this.ctx, this.effectsGain, decoded, playbackRate)
         }
       })
     }
@@ -1057,7 +1089,7 @@ class RacingAudioEngine {
 
   public playUiLocked(): void {
     const ctx = this.unlock()
-    if (!ctx || !this.masterGain || this.muted) return
+    if (!ctx || !this.effectsGain || this.muted) return
     const now = ctx.currentTime
 
     const osc = ctx.createOscillator()
@@ -1067,15 +1099,15 @@ class RacingAudioEngine {
     const g = ctx.createGain()
     g.gain.setValueAtTime(0.16, now)
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.13)
-    osc.connect(g).connect(this.masterGain)
+    osc.connect(g).connect(this.effectsGain)
     osc.start(now)
     osc.stop(now + 0.14)
   }
 
   /** Starter motor cranking; the car's own engine takes over once the run begins */
   public playStartIgnition(): void {
-    if (!this.unlock() || !this.masterGain || this.muted) return
-    this.playSample('starter', this.masterGain, { gain: 0.8 })
+    if (!this.unlock() || !this.effectsGain || this.muted) return
+    this.playSample('starter', this.effectsGain, { gain: 0.8 })
   }
 
   public playNitroActivate(fromPad = false): void {

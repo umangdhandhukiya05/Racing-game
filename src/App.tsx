@@ -1,4 +1,12 @@
-import { useEffect, Suspense, useCallback, useRef, useState } from 'react'
+import { useEffect, Suspense, useCallback, useRef, useState, type CSSProperties } from 'react'
+import { SettingsPanel } from './components/SettingsPanel'
+import {
+  BUTTON_SCALES,
+  GRAPHICS_PRESETS,
+  loadSettings,
+  saveSettings,
+  type GameSettings,
+} from './utils/settings'
 import { Canvas } from '@react-three/fiber'
 import { Physics } from '@react-three/rapier'
 import { ComboHud } from './components/ComboHud'
@@ -11,6 +19,9 @@ import { NitroMeter, NitroSpeedOverlay } from './components/NitroMeter'
 import { SpeedometerGauge } from './components/SpeedometerGauge'
 import { MainMenu, type GameModeId } from './components/MainMenu'
 import { RacingLoader } from './components/RacingLoader'
+import { TouchControls } from './components/TouchControls'
+import { PauseIcon } from './components/TouchIcons'
+import { TouchSpeedometer } from './components/TouchSpeedometer'
 import { TrackSelectPage } from './components/TrackSelectPage'
 import { DEFAULT_TRACK_ID, TRACK_BY_ID, type TrackId } from './data/tracks'
 import { VEHICLES, type VehicleId } from './data/vehicles'
@@ -24,7 +35,16 @@ import {
   type PlayerProgression,
   type RunOutcomeSummary,
 } from './utils/progressionStore'
+import {
+  canFullscreen,
+  enterFullscreen,
+  exitFullscreen,
+  isFullscreen,
+  onFullscreenChange,
+} from './utils/fullscreen'
+import { loadAutoGas, saveAutoGas } from './utils/driveControls'
 import { racingAudio } from './utils/racingAudio'
+import { useMediaQuery } from './utils/useMediaQuery'
 
 const MODE_LABELS: Record<GameModeId, string> = {
   race: 'Race',
@@ -129,6 +149,59 @@ export function App() {
   const bankedSessionRef = useRef(-1)
   const lastBannerSeqRef = useRef(0)
   const rewardTimerRef = useRef<number | null>(null)
+  const isTouch = useMediaQuery('(pointer: coarse)')
+  const isPortrait = useMediaQuery('(orientation: portrait)')
+  const isStandalone = useMediaQuery('(display-mode: fullscreen), (display-mode: standalone)')
+  const [fullscreenOn, setFullscreenOn] = useState(false)
+  // False only after the player leaves full screen with our own button
+  const wantsFullscreenRef = useRef(true)
+
+  useEffect(() => onFullscreenChange(() => setFullscreenOn(isFullscreen())), [])
+
+  const startFullscreen = useCallback(() => {
+    wantsFullscreenRef.current = true
+    void enterFullscreen()
+  }, [])
+
+  const toggleFullscreen = useCallback(() => {
+    racingAudio.playUiClick()
+    wantsFullscreenRef.current = !isFullscreen()
+    void (isFullscreen() ? exitFullscreen() : enterFullscreen())
+  }, [])
+
+  const [settings, setSettings] = useState(() =>
+    loadSettings(window.matchMedia('(pointer: coarse)').matches),
+  )
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const updateSettings = useCallback((patch: Partial<GameSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+  const openSettings = useCallback(() => {
+    racingAudio.playUiClick()
+    setSettingsOpen(true)
+  }, [])
+  const graphics = GRAPHICS_PRESETS[settings.graphics]
+
+  useEffect(() => {
+    racingAudio.setVolumes({
+      master: settings.masterVolume / 100,
+      music: settings.musicVolume / 100,
+      effects: settings.effectsVolume / 100,
+    })
+  }, [settings.masterVolume, settings.musicVolume, settings.effectsVolume])
+
+  const [autoGas, setAutoGas] = useState(loadAutoGas)
+  const toggleAutoGas = useCallback(() => {
+    racingAudio.playUiClick()
+    setAutoGas((prev) => {
+      saveAutoGas(!prev)
+      return !prev
+    })
+  }, [])
 
   useEffect(() => {
     if (!started || modeHud.countdown > 0 || modeHud.raceFinished) {
@@ -304,6 +377,7 @@ export function App() {
   }, [])
 
   const handleLaunchRace = useCallback((trackId: TrackId) => {
+    startFullscreen()
     setSelectedTrackId(trackId)
     setInTrackSelect(false)
     setIsPaused(false)
@@ -316,7 +390,7 @@ export function App() {
     setModeHud(INITIAL_MODE_HUD)
     setRaceSessionId((prev) => prev + 1)
     setStarted(true)
-  }, [])
+  }, [startFullscreen])
 
   const handleStartGame = useCallback(() => {
     if (selectedMode === 'race') {
@@ -324,6 +398,7 @@ export function App() {
       setInTrackSelect(true)
       return
     }
+    startFullscreen()
     setIsPaused(false)
     setIsSceneReady(false)
     setLoaderDone(false)
@@ -334,9 +409,10 @@ export function App() {
     setModeHud(INITIAL_MODE_HUD)
     setRaceSessionId((prev) => prev + 1)
     setStarted(true)
-  }, [selectedMode])
+  }, [selectedMode, startFullscreen])
 
   const handleRestartRace = useCallback(() => {
+    startFullscreen()
     setIsPaused(false)
     bankSessionProgress(modeHud, raceSessionId)
     racingAudio.unlock()
@@ -344,7 +420,7 @@ export function App() {
     setLastRunOutcome(null)
     setModeHud(INITIAL_MODE_HUD)
     setRaceSessionId((prev) => prev + 1)
-  }, [bankSessionProgress, modeHud, raceSessionId])
+  }, [bankSessionProgress, modeHud, raceSessionId, startFullscreen])
 
   const handleCycleCamera = useCallback(() => {
     setDrivingCamMode((prev) =>
@@ -355,7 +431,11 @@ export function App() {
   useEffect(() => {
     if (!loaderDone) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Escape' && !e.repeat && !inInventory && started) {
+      if (e.code === 'Escape' && settingsOpen) {
+        // Esc closes the dialog on top, not the pause menu under it
+        racingAudio.playUiClick()
+        setSettingsOpen(false)
+      } else if (e.code === 'Escape' && !e.repeat && !inInventory && started) {
         racingAudio.playUiClick()
         if (modeHud.carWrecked || (selectedMode === 'race' && modeHud.raceFinished)) {
           handleReturnToLobby()
@@ -370,7 +450,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [loaderDone, inInventory, started, handleReturnToLobby])
+  }, [loaderDone, inInventory, started, settingsOpen, handleReturnToLobby])
 
   // Auto-pause when the window loses focus or the tab is hidden mid-run
   const runOver = modeHud.carWrecked || (selectedMode === 'race' && modeHud.raceFinished)
@@ -392,8 +472,43 @@ export function App() {
     }
   }, [started, runOver])
 
+  // Esc or the phone's back gesture drops out of full screen: pause rather than drive on
+  useEffect(() => {
+    if (!started || runOver) return
+    return onFullscreenChange(() => {
+      if (!isFullscreen() && wantsFullscreenRef.current) setIsPaused(true)
+    })
+  }, [started, runOver])
+
+  // A phone held upright cannot fit the controls. The race holds until it is turned, and one
+  // that was already under way waits on the pause menu afterwards.
+  const needsRotate = isTouch && isPortrait && started
+  const raceUnderway = modeHud.countdown === 0 && modeHud.elapsedSec > 1
+  useEffect(() => {
+    if (needsRotate && raceUnderway && !runOver) setIsPaused(true)
+  }, [needsRotate, raceUnderway, runOver])
+
+  const gamePaused = isPaused || !loaderDone || needsRotate
+
+  // The minimap draws on a canvas, so it needs its real size: the same unit as the touch CSS
+  const touchUnit = Math.max(0.86, Math.min(1.4, Math.min(window.innerWidth, window.innerHeight) / 390))
+  const minimapSize = isTouch ? Math.round(96 * touchUnit) : 160
+
   return (
     <>
+      {needsRotate && (
+        <div className="rotate-prompt" role="alert">
+          <span className="rotate-prompt__icon" aria-hidden="true" />
+          Turn your phone sideways
+        </div>
+      )}
+
+      {loaderDone && !started && !inInventory && isTouch && !canFullscreen() && !isStandalone && (
+        <div className="install-tip">
+          For full screen on iPhone: tap Share, then “Add to Home Screen”.
+        </div>
+      )}
+
       <RacingLoader
         key={loaderKey}
         isSceneReady={isSceneReady}
@@ -420,6 +535,7 @@ export function App() {
           onToggleSound={handleToggleSound}
           cinematicLabel={cinematicLabel}
           onOpenInventory={handleOpenInventory}
+          onOpenSettings={openSettings}
           onStart={handleStartGame}
         />
       )}
@@ -461,7 +577,10 @@ export function App() {
 
       {loaderDone && !inInventory && started && (
         <div
-          className="drive-hud"
+          className={`drive-hud${isTouch ? ' drive-hud--touch' : ''}${
+            isTouch && settings.pedalSide === 'left' ? ' drive-hud--lefty' : ''
+          }`}
+          style={{ '--btn-scale': BUTTON_SCALES[settings.buttonSize] } as CSSProperties}
           onClick={(e) => {
             // Drop focus after a click so Space (handbrake) never re-triggers a HUD button
             if (e.target instanceof Element) e.target.closest('button')?.blur()
@@ -473,6 +592,7 @@ export function App() {
               <button
                 type="button"
                 className="drive-hud__menu-btn"
+                aria-label="Menu"
                 onClick={() => {
                   racingAudio.playUiClick()
                   if (modeHud.carWrecked || (selectedMode === 'race' && modeHud.raceFinished)) {
@@ -482,8 +602,9 @@ export function App() {
                   }
                 }}
               >
-                Menu
+                {isTouch ? <PauseIcon /> : 'Menu'}
               </button>
+              {!isTouch && (
               <button
                 type="button"
                 className={`drive-hud__sound-icon-btn${
@@ -497,6 +618,19 @@ export function App() {
                 <SoundIcon muted={soundMuted} size={18} />
                 <span className="drive-hud__sound-key">M</span>
               </button>
+              )}
+              {!isTouch && canFullscreen() && (
+                <button
+                  type="button"
+                  className="drive-hud__sound-icon-btn"
+                  onClick={toggleFullscreen}
+                  title={fullscreenOn ? 'Leave full screen' : 'Full screen'}
+                  aria-label={fullscreenOn ? 'Leave full screen' : 'Full screen'}
+                  aria-pressed={fullscreenOn}
+                >
+                  ⛶
+                </button>
+              )}
             </div>
 
             <div className="drive-hud__mode-stats">
@@ -505,7 +639,7 @@ export function App() {
                   <div className="drive-hud__stat-pill">
                     <span className="drive-hud__stat-label">POS</span>
                     <span className="drive-hud__stat-val">
-                      {modeHud.position}/{modeHud.totalRacers}
+                      <b>{modeHud.position}</b>/{modeHud.totalRacers}
                     </span>
                   </div>
                   <div className="drive-hud__stat-pill">
@@ -513,21 +647,27 @@ export function App() {
                       {activeTrack.isPointToPoint ? 'FORMAT' : 'LAP'}
                     </span>
                     <span className="drive-hud__stat-val">
-                      {activeTrack.isPointToPoint
-                        ? 'SPRINT'
-                        : `${modeHud.lap}/${modeHud.totalLaps}`}
+                      {activeTrack.isPointToPoint ? (
+                        'SPRINT'
+                      ) : (
+                        <>
+                          <b>{modeHud.lap}</b>/{modeHud.totalLaps}
+                        </>
+                      )}
                     </span>
                   </div>
                   <div className="drive-hud__stat-pill">
                     <span className="drive-hud__stat-label">TIME</span>
                     <span className="drive-hud__stat-val">
-                      {modeHud.elapsedSec.toFixed(1)}s
+                      {isTouch ? modeHud.elapsedSec.toFixed(2) : `${modeHud.elapsedSec.toFixed(1)}s`}
                     </span>
                   </div>
-                  <div className="drive-hud__stat-pill">
-                    <span className="drive-hud__stat-label">PTS</span>
-                    <span className="drive-hud__stat-val">{modeHud.score}</span>
-                  </div>
+                  {!isTouch && (
+                    <div className="drive-hud__stat-pill">
+                      <span className="drive-hud__stat-label">PTS</span>
+                      <span className="drive-hud__stat-val">{modeHud.score}</span>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -777,12 +917,35 @@ export function App() {
                   {MODE_LABELS[selectedMode]} • {activeTrack.shortName}
                 </div>
                 <h2 className="drive-hud__results-title">PAUSED</h2>
+                {isTouch && (
+                  <div className="drive-hud__results-actions drive-hud__pause-options">
+                    <button type="button" className="drive-hud__results-btn" onClick={handleToggleSound}>
+                      SOUND: {soundMuted ? 'OFF' : 'ON'}
+                    </button>
+                    <button
+                      type="button"
+                      className="drive-hud__results-btn"
+                      onClick={() => {
+                        racingAudio.playUiClick()
+                        handleCycleCamera()
+                      }}
+                    >
+                      CAMERA: {CAMERA_MODES.find((cam) => cam.id === drivingCamMode)?.label.toUpperCase()}
+                    </button>
+                    {canFullscreen() && (
+                      <button type="button" className="drive-hud__results-btn" onClick={toggleFullscreen}>
+                        FULL SCREEN: {fullscreenOn ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="drive-hud__results-actions">
                   <button
                     type="button"
                     className="drive-hud__results-btn drive-hud__results-btn--primary"
                     onClick={() => {
                       racingAudio.playUiClick()
+                      if (wantsFullscreenRef.current) void enterFullscreen()
                       setIsPaused(false)
                     }}
                   >
@@ -794,6 +957,9 @@ export function App() {
                     onClick={handleRestartRace}
                   >
                     RESTART
+                  </button>
+                  <button type="button" className="drive-hud__results-btn" onClick={openSettings}>
+                    SETTINGS
                   </button>
                   <button
                     type="button"
@@ -854,10 +1020,14 @@ export function App() {
             </div>
           )}
 
+          {isTouch && !gamePaused && !runOver && (
+            <TouchControls onGrid={modeHud.countdown > 0} autoGas={autoGas} />
+          )}
+
           <div className="drive-hud__bottom-stack">
             <div className="drive-hud__gauges">
               <div className="drive-hud__gauges-left">
-                <MinimapRadar size={160} />
+                <MinimapRadar size={minimapSize} />
               </div>
 
               <div className="drive-hud__key-hints" aria-label="Driving Controls">
@@ -903,17 +1073,34 @@ export function App() {
                 {driftDeg > 0 && (
                   <div className="drive-hud__drift">DRIFT {driftDeg}°</div>
                 )}
-                <NitroMeter />
-                <SpeedometerGauge modeLabel={MODE_LABELS[selectedMode]} size={236} />
+                <NitroMeter title={isTouch ? 'N2O / NITRO' : undefined} />
+                {isTouch ? (
+                  <TouchSpeedometer />
+                ) : (
+                  <SpeedometerGauge modeLabel={MODE_LABELS[selectedMode]} size={236} />
+                )}
               </div>
             </div>
           </div>
         </div>
       )}
 
+      {settingsOpen && (
+        <SettingsPanel
+          settings={settings}
+          onChange={updateSettings}
+          soundMuted={soundMuted}
+          onToggleSound={handleToggleSound}
+          isTouch={isTouch}
+          autoGas={autoGas}
+          onToggleAutoGas={toggleAutoGas}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
       <Canvas
         shadows
-        dpr={[1, 2]}
+        dpr={graphics.dpr}
         camera={{ position: [-122, 2.2, 156], fov: 46, near: 0.2, far: 1000 }}
       >
         <Suspense fallback={null}>
@@ -921,13 +1108,14 @@ export function App() {
             <GarageShowroom
               previewVehicleId={previewVehicleId}
               previewColorHex={previewColorHex}
+              shadowMapSize={graphics.shadowMapSize}
             />
           ) : (
             <Physics
               key={sceneTrackId}
               timeStep="vary"
               gravity={[0, -9.81, 0]}
-              paused={isPaused || !loaderDone}
+              paused={gamePaused}
             >
               <GameScene
                 key={sceneTrackId}
@@ -936,7 +1124,7 @@ export function App() {
                 playerPaintHex={progression.vehicleColors?.[equippedVehicleId] ?? null}
                 selectedMode={selectedMode}
                 started={started}
-                paused={isPaused || !loaderDone}
+                paused={gamePaused}
                 raceSessionId={raceSessionId}
                 cameraMode={drivingCamMode}
                 onCycleCamera={handleCycleCamera}
@@ -944,6 +1132,7 @@ export function App() {
                 onCinematicChange={setCinematicLabel}
                 onTelemetryChange={handleTelemetryChange}
                 onModeHudChange={handleModeHudChange}
+                shadowMapSize={graphics.shadowMapSize}
               />
             </Physics>
           )}

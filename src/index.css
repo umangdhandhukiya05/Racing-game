@@ -11,6 +11,8 @@ body,
   height: 100%;
   overflow: hidden;
   background: #050608;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
   font-family: 'Chakra Petch', Inter, system-ui, sans-serif;
 }
 

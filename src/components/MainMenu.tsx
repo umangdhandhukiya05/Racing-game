@@ -52,6 +52,7 @@ export interface MainMenuProps {
   onToggleSound: () => void
   cinematicLabel: string
   onOpenInventory: () => void
+  onOpenSettings: () => void
   onStart: () => void
 }
 
@@ -68,6 +69,7 @@ export function MainMenu({
   onToggleSound,
   cinematicLabel,
   onOpenInventory,
+  onOpenSettings,
   onStart,
 }: MainMenuProps) {
   const [activeTab, setActiveTab] = useState<MenuTab | null>(null)
@@ -133,6 +135,10 @@ export function MainMenu({
             >
               <span>Inventory</span>
               <span className="main-menu__item-tag">{activeVehicleLabel}</span>
+            </button>
+
+            <button type="button" className="main-menu__item" onClick={onOpenSettings}>
+              <span>Settings</span>
             </button>
           </nav>
 

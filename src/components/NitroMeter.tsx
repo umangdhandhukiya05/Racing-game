@@ -6,7 +6,7 @@ import { liveHudTelemetry } from '../utils/hudTelemetry'
  * so bar animation, active shimmer, cooldown, and empty alert run at 60 FPS
  * with zero React re-renders.
  */
-export function NitroMeter() {
+export function NitroMeter({ title = 'N2O // NITRO' }: { title?: string }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const fillRef = useRef<HTMLDivElement>(null)
   const pctRef = useRef<HTMLSpanElement>(null)
@@ -72,7 +72,7 @@ export function NitroMeter() {
   return (
     <div ref={rootRef} className="nitro-meter" aria-label="Nitro Boost Meter">
       <div className="nitro-meter__header">
-        <span className="nitro-meter__title">N2O // NITRO</span>
+        <span className="nitro-meter__title">{title}</span>
         <div className="nitro-meter__meta">
           <span ref={statusRef} className="nitro-meter__status">
             READY

@@ -9,11 +9,14 @@ import { applyZignutsNumberPlate, attachZignutsRearGlassLogo } from '../utils/ca
 export interface GarageShowroomProps {
   previewVehicleId: VehicleId
   previewColorHex?: string | null
+  /** From the graphics setting; 0 turns shadows off */
+  shadowMapSize?: number
 }
 
 export function GarageShowroom({
   previewVehicleId,
   previewColorHex = null,
+  shadowMapSize = 2048,
 }: GarageShowroomProps) {
   const vehicle = VEHICLE_BY_ID[previewVehicleId]
   const { scene } = useGLTF(vehicle.modelUrl)
@@ -107,9 +110,10 @@ export function GarageShowroom({
       <directionalLight
         position={[4.5, 7, 5]}
         intensity={2.4}
-        castShadow
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
+        key={shadowMapSize}
+        castShadow={shadowMapSize > 0}
+        shadow-mapSize-width={shadowMapSize || 1}
+        shadow-mapSize-height={shadowMapSize || 1}
         shadow-camera-near={0.5}
         shadow-camera-far={25}
         shadow-camera-left={-4.5}
