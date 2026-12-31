@@ -1,21 +1,14 @@
 import type { VehicleDynamics } from './vehiclePhysics'
 
 /** Seconds to wind on full lock from straight ahead, at walking pace and at speed */
-const LOCK_TIME_SLOW_SEC = 0.072
-const LOCK_TIME_FAST_SEC = 0.12
+const LOCK_TIME_SLOW_SEC = 0.18
+const LOCK_TIME_FAST_SEC = 0.3
 /** Seconds to unwind from full lock; quicker than winding on so the car straightens crisply */
-const UNWIND_TIME_SEC = 0.08
+const UNWIND_TIME_SEC = 0.13
 /** Speed (m/s) at which steering has fully moved to its slower, high-speed response */
 const FAST_STEER_SPEED_MS = 45
 /** Share of steering that is linear. The rest is quadratic, so taps are gentle and holds are strong. */
 const STEER_LINEAR_SHARE = 0.6
-/** Held corners pull the car down toward this speed (m/s), tightening its line through hairpins */
-const CORNER_SETTLE_SPEED_MS = 32
-/** Strength of that slowdown (1/s) */
-const CORNER_SETTLE_RATE = 0.55
-/** Steering share where the slowdown begins, so gentle bends cost no speed */
-const CORNER_SETTLE_FROM = 0.8
-
 /**
  * Moves the steering toward the player's input and returns the new position (-1..1).
  * Moving at a steady rate, a keyboard tap makes a small correction and a hold gives full lock.
@@ -56,8 +49,17 @@ export function fullLockYawRate(dynamics: VehicleDynamics, speedMs: number): num
   return dynamics.baseMaxYawRate * rolling * highSpeedScale
 }
 
-/** Slowdown (m/s^2) from holding the car in a tight corner above its settling speed */
-export function cornerSlowdown(strength: number, speedMs: number): number {
-  const load = Math.max(0, Math.abs(strength) - CORNER_SETTLE_FROM) / (1 - CORNER_SETTLE_FROM)
-  return load * Math.max(0, speedMs - CORNER_SETTLE_SPEED_MS) * CORNER_SETTLE_RATE
+/** Sideways grip (m/s^2) of the tyres: the base, plus this much for the best handling car */
+const TYRE_GRIP_BASE = 25
+const TYRE_GRIP_SPREAD = 6
+
+/**
+ * Turn rate (rad/s) at full lock that the tyres can actually hold. The faster the car, the wider it
+ * turns, so sharp bends have to be braked for or drifted. Slow manoeuvring is not affected.
+ */
+export function grippedYawRate(dynamics: VehicleDynamics, speedMs: number): number {
+  const lock = fullLockYawRate(dynamics, speedMs)
+  const speed = Math.abs(speedMs)
+  if (speed < 1) return lock
+  return Math.min(lock, (TYRE_GRIP_BASE + TYRE_GRIP_SPREAD * dynamics.handlingNorm) / speed)
 }

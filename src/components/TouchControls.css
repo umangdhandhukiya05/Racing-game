@@ -626,7 +626,9 @@
   background: rgba(8, 10, 14, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.16);
   color: #d4d4d8;
+  font-family: inherit;
   font-size: 0.68rem;
   line-height: 1.35;
-  pointer-events: none;
+  cursor: pointer;
+  touch-action: manipulation;
 }

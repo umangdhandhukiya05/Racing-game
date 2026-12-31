@@ -15,6 +15,7 @@ import { ComboHud } from './components/ComboHud'
 import { GameScene, type DrivingCameraMode } from './components/GameScene'
 import { GarageShowroom } from './components/GarageShowroom'
 import { CurrencyCoinIcon, SoundIcon } from './components/HudIcons'
+import { InstallGuide } from './components/InstallGuide'
 import { InventoryPage } from './components/InventoryPage'
 import { MinimapRadar } from './components/MinimapRadar'
 import { NitroMeter, NitroSpeedOverlay } from './components/NitroMeter'
@@ -53,6 +54,7 @@ import {
   isFullscreen,
   onFullscreenChange,
 } from './utils/fullscreen'
+import { installGuideSeen, markInstallGuideSeen } from './utils/installGuide'
 import { loadAutoGas, saveAutoGas } from './utils/driveControls'
 import { racingAudio } from './utils/racingAudio'
 import { useMediaQuery } from './utils/useMediaQuery'
@@ -168,6 +170,21 @@ export function App() {
   const wantsFullscreenRef = useRef(true)
 
   useEffect(() => onFullscreenChange(() => setFullscreenOn(isFullscreen())), [])
+
+  // iPhone in a browser tab: the only full screen is the Home Screen app, so say how before racing
+  const needsInstall = isTouch && !canFullscreen() && !isStandalone
+  const [installGuide, setInstallGuide] = useState<{ start?: () => void } | null>(null)
+  const startOrExplain = useCallback(
+    (start: () => void) => {
+      if (needsInstall && !installGuideSeen()) setInstallGuide({ start })
+      else start()
+    },
+    [needsInstall],
+  )
+  const closeInstallGuide = () => {
+    markInstallGuideSeen()
+    setInstallGuide(null)
+  }
 
   const startFullscreen = useCallback(() => {
     wantsFullscreenRef.current = true
@@ -526,10 +543,24 @@ export function App() {
         </div>
       )}
 
-      {loaderDone && !started && !inInventory && isTouch && !canFullscreen() && !isStandalone && (
-        <div className="install-tip">
-          For full screen on iPhone: tap Share, then “Add to Home Screen”.
-        </div>
+      {loaderDone && !started && !inInventory && needsInstall && (
+        <button type="button" className="install-tip" onClick={() => setInstallGuide({})}>
+          Play in full screen on iPhone ›
+        </button>
+      )}
+
+      {installGuide && (
+        <InstallGuide
+          continueLabel="Play in Safari"
+          onContinue={
+            installGuide.start &&
+            (() => {
+              closeInstallGuide()
+              installGuide.start?.()
+            })
+          }
+          onClose={closeInstallGuide}
+        />
       )}
 
       <RacingLoader
@@ -559,7 +590,7 @@ export function App() {
           cinematicLabel={cinematicLabel}
           onOpenInventory={handleOpenInventory}
           onOpenSettings={openSettings}
-          onStart={handleStartGame}
+          onStart={selectedMode === 'race' ? handleStartGame : () => startOrExplain(handleStartGame)}
         />
       )}
 
@@ -573,7 +604,7 @@ export function App() {
           onSelectTrack={setSelectedTrackId}
           difficulty={settings.difficulty}
           onDifficulty={(difficulty) => updateSettings({ difficulty })}
-          onStartRace={handleLaunchRace}
+          onStartRace={(trackId) => startOrExplain(() => handleLaunchRace(trackId))}
           onBack={() => setInTrackSelect(false)}
         />
       )}

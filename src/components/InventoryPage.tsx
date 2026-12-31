@@ -7,6 +7,7 @@ import {
   type VehicleId,
 } from '../data/vehicles'
 import { racingAudio } from '../utils/racingAudio'
+import { showroomStage } from '../utils/showroomStage'
 import { computeVehicleDynamics } from '../utils/vehiclePhysics'
 import { CurrencyCoinIcon, SoundIcon } from './HudIcons'
 import './InventoryPage.css'
@@ -124,6 +125,28 @@ export function InventoryPage({
     activeCard?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
   }, [previewVehicleId])
 
+  const stageRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const report = () => {
+      const r = stage.getBoundingClientRect()
+      showroomStage.centerY = r.top + r.height / 2
+      showroomStage.width = r.width
+      showroomStage.height = r.height
+    }
+    const observer = new ResizeObserver(report)
+    observer.observe(stage)
+    window.addEventListener('resize', report)
+    report()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', report)
+      showroomStage.height = 0
+    }
+  }, [])
+
   const preview = VEHICLE_BY_ID[previewVehicleId]
   const previewDynamics = computeVehicleDynamics(preview)
   const isAlreadyEquipped = previewVehicleId === equippedVehicleId
@@ -234,6 +257,8 @@ export function InventoryPage({
             </div>
           </div>
         </aside>
+
+        <div ref={stageRef} className="inventory-page__stage" aria-hidden="true" />
 
         {isLocked && (
           <div className="inventory-page__showroom-lock" aria-label="Vehicle locked">

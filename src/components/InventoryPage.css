@@ -187,11 +187,27 @@
 
 .inventory-page__middle {
   position: relative;
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   pointer-events: none;
+}
+
+/* Marks the room left for the car on phones; unused on large screens */
+.inventory-page__stage {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  align-self: stretch;
+}
+
+/* Buttons tapped quickly must not zoom the page in Safari */
+.inventory-page button {
+  touch-action: manipulation;
 }
 
 @keyframes lockRingSpin {
@@ -821,10 +837,20 @@
   opacity: 0.75;
 }
 
-@media (max-width: 640px) {
-  .inventory-page__info-card,
+/* Tablets and short windows: a narrower paint grid, so the bottom row stays on screen */
+@media (max-height: 860px) {
   .inventory-page__paint-card {
-    display: none;
+    width: 196px;
+  }
+
+  .inventory-page__swatches {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .inventory-page__swatch {
+    width: 44px;
+    height: 44px;
   }
 }
 
@@ -868,8 +894,11 @@
   }
 
   .inventory-page__middle {
-    flex: 1;
-    min-height: 0;
+    gap: 8px;
+  }
+
+  .inventory-page__stage {
+    display: block;
   }
 
   .inventory-page__info-card {
@@ -890,7 +919,7 @@
   }
 
   .inventory-page__stats {
-    gap: 5px;
+    gap: 4px;
   }
 
   .inventory-page__stat-meta {
@@ -903,8 +932,12 @@
   }
 
   .inventory-page__paint-card {
-    width: 140px;
-    padding: 8px 10px;
+    width: 166px;
+    padding: 6px 10px 8px;
+  }
+
+  .inventory-page__paint-card .inventory-page__cat {
+    display: none;
   }
 
   .inventory-page__paint-title {
@@ -922,19 +955,22 @@
   }
 
   .inventory-page__swatches {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
 
   .inventory-page__swatch {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
 
-  .inventory-page__swatch-price,
+  /* The card already says what a colour costs */
+  .inventory-page__swatch-price {
+    display: none;
+  }
+
   .inventory-page__swatch-stock {
     font-size: 0.42rem;
-    padding: 0 2px;
   }
 
   .inventory-page__showroom-lock {
@@ -983,6 +1019,177 @@
 
   .inventory-page__hint {
     display: none;
+  }
+}
+
+/* Phones and tablets held upright: car on top, stats and paint stacked under it */
+@media (orientation: portrait) and (max-width: 1024px) {
+  .inventory-page {
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    gap: 8px;
+  }
+
+  .inventory-page__top {
+    flex-wrap: nowrap;
+  }
+
+  .inventory-page__heading,
+  .inventory-page__filters,
+  .inventory-page__hint {
+    display: none;
+  }
+
+  .inventory-page__back {
+    white-space: nowrap;
+  }
+
+  .inventory-page__middle {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .inventory-page__stage {
+    display: block;
+    order: -1;
+  }
+
+  .inventory-page__info-card,
+  .inventory-page__paint-card {
+    width: 100%;
+    padding: 8px 12px;
+  }
+
+  .inventory-page__cat {
+    font-size: 0.56rem;
+    margin-bottom: 2px;
+  }
+
+  .inventory-page__name {
+    font-size: 0.94rem;
+    margin-bottom: 6px;
+  }
+
+  .inventory-page__stats {
+    gap: 5px;
+  }
+
+  .inventory-page__stat-row {
+    gap: 3px;
+  }
+
+  .inventory-page__stat-meta {
+    font-size: 0.68rem;
+  }
+
+  .inventory-page__spec-strip {
+    display: none;
+  }
+
+  .inventory-page__paint-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 8px;
+  }
+
+  .inventory-page__paint-card .inventory-page__cat {
+    display: none;
+  }
+
+  .inventory-page__paint-title {
+    font-size: 0.8rem;
+    margin: 0;
+  }
+
+  .inventory-page__paint-active {
+    font-size: 0.68rem;
+    margin: 0;
+  }
+
+  .inventory-page__paint-cost {
+    font-size: 0.52rem;
+    margin: 0 0 0 auto;
+  }
+
+  .inventory-page__swatches {
+    flex-basis: 100%;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .inventory-page__swatch {
+    width: 38px;
+    height: 38px;
+  }
+
+  .inventory-page__swatch-price {
+    display: none;
+  }
+
+  .inventory-page__paint-confirm {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: calc(100% + 8px);
+    width: auto;
+    transform: none;
+  }
+
+  .inventory-page__paint-confirm::after {
+    display: none;
+  }
+
+  .inventory-page__showroom-lock {
+    top: 0;
+    zoom: 0.68;
+  }
+
+  .inventory-page__bottom {
+    gap: 6px;
+  }
+
+  .inventory-page__carousel-wrap {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .inventory-page__nav-arrow {
+    width: 34px;
+    height: 56px;
+  }
+
+  .inventory-page__carousel {
+    gap: 6px;
+    padding: 4px 2px;
+    max-width: calc(100% - 80px);
+  }
+
+  .inventory-page__card {
+    flex-basis: 140px;
+    gap: 3px;
+    padding: 7px 10px;
+  }
+
+  .inventory-page__card-kind {
+    font-size: 0.52rem;
+  }
+
+  .inventory-page__card-name {
+    font-size: 0.76rem;
+  }
+
+  .inventory-page__actions,
+  .inventory-page__equip-btn {
+    width: 100%;
+  }
+
+  .inventory-page__equip-btn {
+    padding: 12px 16px;
+    font-size: 0.76rem;
+    letter-spacing: 0.12em;
   }
 }
 

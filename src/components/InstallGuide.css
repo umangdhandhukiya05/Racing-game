@@ -1,0 +1,84 @@
+.install-guide {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+    max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  overflow-y: auto;
+  background: rgba(4, 5, 8, 0.86);
+}
+
+.install-guide__card {
+  width: min(440px, 100%);
+  /* Centred when it fits, and still scrollable from the top when it does not */
+  margin: auto;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  background: #0e1017;
+  color: #e4e4e7;
+  font-family: 'Chakra Petch', Inter, system-ui, sans-serif;
+}
+
+.install-guide__title {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 1rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+
+.install-guide__why,
+.install-guide__steps {
+  margin-top: 8px;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.install-guide__steps {
+  padding-left: 20px;
+}
+
+.install-guide__steps li + li {
+  margin-top: 4px;
+}
+
+.install-guide__steps li::marker {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.install-guide__note {
+  margin-top: 8px;
+  font-size: 0.72rem;
+  color: #a1a1aa;
+}
+
+.install-guide__actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.install-guide__btn {
+  flex: 1;
+  min-height: 42px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e4e4e7;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.install-guide__btn--primary {
+  border-color: rgba(252, 165, 165, 0.5);
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+  color: #ffffff;
+}

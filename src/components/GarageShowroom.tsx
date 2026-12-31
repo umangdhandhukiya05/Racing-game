@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { Environment, Lightformer, OrbitControls, useGLTF } from '@react-three/drei'
-import { Box3, Group, Material, Mesh, MeshStandardMaterial } from 'three'
+import { Box3, Fog, Group, Material, Mesh, MeshStandardMaterial, PerspectiveCamera, Vector3 } from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import { VEHICLE_BY_ID, type VehicleId } from '../data/vehicles'
 import { applyZignutsNumberPlate, attachZignutsRearGlassLogo } from '../utils/carLicensePlate'
+import { showroomStage } from '../utils/showroomStage'
+
+/** Distance from the car on a large screen, and the space (scene units) the car needs to fit */
+const VIEW_DISTANCE = 6.4
+const CAR_FIT_WIDTH = 5.4
+const CAR_FIT_HEIGHT = 2.6
+const scratchOffset = new Vector3()
 
 export interface GarageShowroomProps {
   previewVehicleId: VehicleId
@@ -22,7 +29,13 @@ export function GarageShowroom({
   const { scene } = useGLTF(vehicle.modelUrl)
   const turntableRef = useRef<Group>(null)
   const controlsRef = useRef<OrbitControlsImpl>(null)
+  const fogRef = useRef<Fog>(null)
   const { camera } = useThree()
+
+  // The driving camera shares this camera, so hand it back unshifted
+  useEffect(() => {
+    return () => (camera as PerspectiveCamera).clearViewOffset()
+  }, [camera])
 
   const { clonedScene, groundOffsetY, clonedMats, clonedGeos } = useMemo(() => {
     const clone = scene.clone(true)
@@ -93,8 +106,34 @@ export function GarageShowroom({
     }
   }, [previewVehicleId, camera])
 
-  useFrame((_, rawDelta) => {
+  useFrame(({ size }, rawDelta) => {
     const dt = Math.min(0.05, rawDelta)
+
+    // On phones, move back until the car fits the free area and shift the picture to sit in it
+    const view = camera as PerspectiveCamera
+    const controls = controlsRef.current
+    if (controls) {
+      let distance = VIEW_DISTANCE
+      let shiftY = 0
+      if (showroomStage.height > 0) {
+        const pxPerUnit = Math.min(
+          showroomStage.width / CAR_FIT_WIDTH,
+          showroomStage.height / CAR_FIT_HEIGHT,
+        )
+        const halfFov = (view.fov * Math.PI) / 360
+        distance = Math.max(VIEW_DISTANCE, size.height / (2 * Math.tan(halfFov) * pxPerUnit))
+        shiftY = Math.round(size.height / 2 - showroomStage.centerY)
+      }
+      scratchOffset.subVectors(view.position, controls.target).setLength(distance)
+      view.position.copy(controls.target).add(scratchOffset)
+      if ((view.view?.offsetY ?? 0) !== shiftY || view.view?.fullHeight !== size.height) {
+        view.setViewOffset(size.width, size.height, 0, shiftY, size.width, size.height)
+      }
+      if (fogRef.current) {
+        fogRef.current.near = distance + 5.6
+        fogRef.current.far = distance + 25.6
+      }
+    }
     if (turntableRef.current) {
       turntableRef.current.rotation.y += dt * 0.24
     }
@@ -103,7 +142,7 @@ export function GarageShowroom({
   return (
     <>
       <color attach="background" args={['#1a2844']} />
-      <fog attach="fog" args={['#1a2844', 12, 32]} />
+      <fog ref={fogRef} attach="fog" args={['#1a2844', 12, 32]} />
 
       <ambientLight intensity={0.55} />
       <hemisphereLight args={['#c8dcff', '#0e1628', 0.85]} />

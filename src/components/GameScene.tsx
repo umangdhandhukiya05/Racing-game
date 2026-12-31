@@ -45,8 +45,7 @@ import {
 import { computeVehicleDynamics } from '../utils/vehiclePhysics'
 import type { AiDifficulty } from '../utils/vehiclePhysics'
 import {
-  cornerSlowdown,
-  fullLockYawRate,
+  grippedYawRate,
   steeringStrength,
   stepSteering,
 } from '../utils/carHandling'
@@ -1186,11 +1185,7 @@ function HeroDriveVehicle({
       const steerSign = forwardSpeed >= -0.5 ? 1 : -1
       const yawRate = airborneNow
         ? steerInput * 0.22
-        : steerRatio * fullLockYawRate(dynamics, forwardSpeed) * driftTurnBoost * brakeTurnBonus * steerSign
-      if (!airborneNow) {
-        // Ease off in tight held corners so the car stays on the road; drifts keep their speed
-        forwardSpeed -= cornerSlowdown(steerRatio, forwardSpeed) * (1 - driftBlend) * dt
-      }
+        : steerRatio * grippedYawRate(dynamics, forwardSpeed) * driftTurnBoost * brakeTurnBonus * steerSign
       headingRef.current += yawRate * dt
 
       const newFwdX = Math.sin(headingRef.current)
