@@ -1,3 +1,5 @@
+import type { AiDifficulty } from './vehiclePhysics'
+
 /** Player options that are kept between visits. */
 
 export type GraphicsQuality = 'low' | 'medium' | 'high'
@@ -13,6 +15,8 @@ export interface GameSettings {
   effectsVolume: number
   buttonSize: ButtonSize
   pedalSide: PedalSide
+  /** How fast the rival cars are in Race mode */
+  difficulty: AiDifficulty
 }
 
 export const GRAPHICS_PRESETS: Record<
@@ -41,6 +45,7 @@ export function defaultSettings(isTouch: boolean): GameSettings {
     effectsVolume: 100,
     buttonSize: 'medium',
     pedalSide: 'right',
+    difficulty: 'normal',
   }
 }
 
@@ -66,6 +71,7 @@ export function loadSettings(isTouch: boolean): GameSettings {
       effectsVolume: percent(saved.effectsVolume, fallback.effectsVolume),
       buttonSize: oneOf(saved.buttonSize, ['small', 'medium', 'large'], fallback.buttonSize),
       pedalSide: oneOf(saved.pedalSide, ['right', 'left'], fallback.pedalSide),
+      difficulty: oneOf(saved.difficulty, ['easy', 'normal', 'hard'], fallback.difficulty),
     }
   } catch {
     return fallback

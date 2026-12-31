@@ -43,6 +43,7 @@ import {
   stepComboAndDrift,
 } from '../utils/comboSystem'
 import { computeVehicleDynamics } from '../utils/vehiclePhysics'
+import type { AiDifficulty } from '../utils/vehiclePhysics'
 import {
   cornerSlowdown,
   fullLockYawRate,
@@ -1757,6 +1758,9 @@ function HeroDriveVehicle({
       liveHudTelemetry.player.gear = gearState.gear
       liveHudTelemetry.player.rpm = gearState.rpm
       liveHudTelemetry.player.driftDeg = reportedDrift
+      liveHudTelemetry.input.steer = rawInputForGauge.steer
+      liveHudTelemetry.input.brake = rawInputForGauge.brake
+      liveHudTelemetry.input.handbrake = rawInputForGauge.handbrake
       liveHudTelemetry.nitro.percent = Math.round(nitroStateRef.current.amount)
       liveHudTelemetry.nitro.active = nitroStep.active
       liveHudTelemetry.nitro.fromPad = nitroStep.padActive
@@ -2459,6 +2463,8 @@ export interface GameSceneProps {
   onModeHudChange: (state: ModeHudState) => void
   /** Sun shadow resolution from the graphics setting; 0 turns shadows off */
   shadowMapSize?: number
+  /** Pace of the rival cars in Race mode */
+  difficulty?: AiDifficulty
 }
 
 export const GameScene = memo(function GameScene({
@@ -2476,6 +2482,7 @@ export const GameScene = memo(function GameScene({
   onTelemetryChange,
   onModeHudChange,
   shadowMapSize = 2048,
+  difficulty = 'normal',
 }: GameSceneProps) {
   const track = TRACK_BY_ID[trackId] ?? TRACK_BY_ID[DEFAULT_TRACK_ID]
   const trackCurveRef = useRef<CatmullRomCurve3 | null>(null)
@@ -2773,6 +2780,7 @@ export const GameScene = memo(function GameScene({
 
       {started && (
         <ModeTrafficVehicles
+          difficulty={difficulty}
           track={track}
           mode={selectedMode}
           playerVehicleId={vehicleId}

@@ -6,6 +6,7 @@ import {
 } from '../utils/progressionStore'
 import { racingAudio } from '../utils/racingAudio'
 import { CurrencyCoinIcon, SoundIcon } from './HudIcons'
+import type { AiDifficulty } from '../utils/vehiclePhysics'
 import './TrackSelectPage.css'
 
 export interface TrackSelectPageProps {
@@ -15,6 +16,8 @@ export interface TrackSelectPageProps {
   soundMuted: boolean
   onToggleSound: () => void
   onSelectTrack: (trackId: TrackId) => void
+  difficulty: AiDifficulty
+  onDifficulty: (difficulty: AiDifficulty) => void
   onStartRace: (trackId: TrackId) => void
   onBack: () => void
 }
@@ -188,6 +191,8 @@ function TrackOutlineSvg({
   )
 }
 
+const DIFFICULTIES: AiDifficulty[] = ['easy', 'normal', 'hard']
+
 export function TrackSelectPage({
   selectedTrackId,
   credits,
@@ -195,6 +200,8 @@ export function TrackSelectPage({
   soundMuted,
   onToggleSound,
   onSelectTrack,
+  difficulty,
+  onDifficulty,
   onStartRace,
   onBack,
 }: TrackSelectPageProps) {
@@ -477,13 +484,33 @@ export function TrackSelectPage({
           })}
         </div>
 
-        <button
-          type="button"
-          className="track-select__start-btn"
-          onClick={() => onStartRace(track.id)}
-        >
-          Start Race • {track.shortName}
-        </button>
+        <div className="track-select__launch">
+          <div className="track-select__levels" role="group" aria-label="Rival difficulty">
+            <span className="track-select__levels-label">Rivals</span>
+            {DIFFICULTIES.map((level) => (
+              <button
+                key={level}
+                type="button"
+                className="track-select__level"
+                aria-pressed={difficulty === level}
+                onClick={() => {
+                  racingAudio.playUiClick()
+                  onDifficulty(level)
+                }}
+              >
+                {level}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className="track-select__start-btn"
+            onClick={() => onStartRace(track.id)}
+          >
+            Start Race • {track.shortName}
+          </button>
+        </div>
 
         <p className="track-select__hint">
           Select a circuit • Enter to race • Esc to return to menu

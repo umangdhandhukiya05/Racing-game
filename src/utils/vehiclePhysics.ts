@@ -96,6 +96,18 @@ export function computeVehicleDynamics(vehicle: VehicleConfig): VehicleDynamics 
   }
 }
 
+export type AiDifficulty = 'easy' | 'normal' | 'hard'
+
+/** How the rivals differ from their normal pace. `chase` is how hard they fight to catch up. */
+const AI_DIFFICULTY: Record<
+  AiDifficulty,
+  { speed: number; grip: number; accel: number; nitro: number; cooldown: number; chase: number }
+> = {
+  easy: { speed: 0.86, grip: 0.86, accel: 0.82, nitro: 0.5, cooldown: 1.6, chase: 0.35 },
+  normal: { speed: 1, grip: 1, accel: 1, nitro: 1, cooldown: 1, chase: 1 },
+  hard: { speed: 1.07, grip: 1.08, accel: 1.12, nitro: 1.15, cooldown: 0.8, chase: 1.25 },
+}
+
 export interface RaceBotPaceProfile {
   /** Base straightaway cruising speed (m/s) before cornering or nitro */
   straightSpeedMs: number
@@ -125,13 +137,24 @@ const RACE_SLOT_TIERS = [
 export function buildRaceBotProfiles(
   playerVehicle: VehicleConfig,
   botVehicles?: VehicleConfig[],
+  difficulty: AiDifficulty = 'normal',
 ): RaceBotPaceProfile[] {
+  const level = AI_DIFFICULTY[difficulty]
+  const scaled = (p: RaceBotPaceProfile): RaceBotPaceProfile => ({
+    straightSpeedMs: p.straightSpeedMs * level.speed,
+    lateralGripMs2: p.lateralGripMs2 * level.grip,
+    accelResponse: p.accelResponse * level.accel,
+    nitroBurstMs: p.nitroBurstMs * level.nitro,
+    nitroCooldownSec: p.nitroCooldownSec * level.cooldown,
+    chaseAggression: p.chaseAggression * level.chase,
+  })
+
   const benchmarkMs = Math.min(
     59.0,
     Math.max(48.0, 48.0 + (playerVehicle.stats.speed - 60) * 0.25),
   )
 
-  return RACE_SLOT_TIERS.map((tier, idx) => {
+  const profiles = RACE_SLOT_TIERS.map((tier, idx) => {
     const slotBaseSpeed = benchmarkMs * tier.paceMult
     const botVehicle = botVehicles?.[idx]
     if (!botVehicle) {
@@ -161,4 +184,5 @@ export function buildRaceBotProfiles(
       chaseAggression: tier.chase,
     }
   })
+  return profiles.map(scaled)
 }

@@ -13,7 +13,7 @@ import { Box3, CatmullRomCurve3, Euler, Mesh, Object3D, Quaternion, Vector3 } fr
 import type { GameModeId } from '../MainMenu'
 import { type TrackConfig } from '../../data/tracks'
 import { BOT_PAINT_SWATCHES, VEHICLE_BY_ID, VEHICLES, type VehicleId } from '../../data/vehicles'
-import { buildRaceBotProfiles, type RaceBotPaceProfile } from '../../utils/vehiclePhysics'
+import { buildRaceBotProfiles, type AiDifficulty, type RaceBotPaceProfile } from '../../utils/vehiclePhysics'
 import { buildVehicleLightsRig, updateVehicleLightsMaterials } from '../../utils/carLights'
 import { NitroTailFlames } from '../NitroEffects'
 import { VehicleLights } from '../VehicleLights'
@@ -831,6 +831,7 @@ function TrafficCar({
 }
 
 interface ModeTrafficVehiclesProps {
+  difficulty: AiDifficulty
   track: TrackConfig
   mode: GameModeId
   playerVehicleId: VehicleId
@@ -845,6 +846,7 @@ interface ModeTrafficVehiclesProps {
 }
 
 export function ModeTrafficVehicles({
+  difficulty,
   track,
   mode,
   playerVehicleId,
@@ -880,7 +882,7 @@ export function ModeTrafficVehicles({
         (a, b) =>
           b.stats.speed * 0.72 + b.stats.handling * 0.28 - (a.stats.speed * 0.72 + a.stats.handling * 0.28),
       )
-      const botProfiles = buildRaceBotProfiles(playerVehicle, selectedBots)
+      const botProfiles = buildRaceBotProfiles(playerVehicle, selectedBots, difficulty)
       const slots = getGridProgressSlots(
         trackCurveRef.current?.getLength() ?? track.lengthKm * 1000,
         track,
@@ -962,7 +964,7 @@ export function ModeTrafficVehicles({
         direction: oncoming ? -1 : 1,
       }
     })
-  }, [mode, playerVehicleId, raceSessionId, playerStartProgressRef, track, trackCurveRef])
+  }, [mode, playerVehicleId, raceSessionId, difficulty, playerStartProgressRef, track, trackCurveRef])
 
   useEffect(() => {
     trafficStatesRef.current = new Array(specs.length)

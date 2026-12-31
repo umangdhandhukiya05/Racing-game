@@ -33,6 +33,8 @@ export interface LiveHudTelemetry {
     rpm: number // 0..8 (x1000 RPM)
     driftDeg: number
   }
+  /** What the player is asking the car to do this frame, from any controller */
+  input: { steer: number; brake: boolean; handbrake: boolean }
   nitro: {
     percent: number
     active: boolean
@@ -58,6 +60,7 @@ export interface LiveHudTelemetry {
 }
 
 export const liveHudTelemetry: LiveHudTelemetry = {
+  input: { steer: 0, brake: false, handbrake: false },
   player: {
     x: 0,
     z: 0,

@@ -51,16 +51,18 @@ export function PauseIcon() {
   )
 }
 
+/** Restart arrow: three quarters of a circle, with the gap left open so it reads as an arrow */
 export function ResetIcon() {
   return (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
       <path
+        fill="none"
         stroke="currentColor"
-        strokeWidth="2.4"
+        strokeWidth="2.6"
         strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M5 12a7 7 0 1 0 2.2-5.1L4 9.8M4 4.5v5.3h5.3"
+        d="M12 5a7.5 7.5 0 1 1-7.5 7.5"
       />
+      <path fill="currentColor" d="M6.6 5 13 .8v8.4Z" />
     </svg>
   )
 }

@@ -417,6 +417,12 @@
   height: 58%;
 }
 
+/* Small captions, so the symbol leads; never below what is readable on a small phone */
+.touch-btn--brake,
+.touch-btn--gas {
+  font-size: max(7px, calc(8 * var(--b)));
+}
+
 .touch-btn--brake {
   width: calc(64 * var(--b));
   height: calc(64 * var(--b));
@@ -521,14 +527,6 @@
   .drive-hud--touch .drive-hud__standings {
     display: none;
   }
-}
-
-.drive-hud__pause-options {
-  flex-wrap: wrap;
-}
-
-.drive-hud__pause-options .drive-hud__results-btn {
-  flex: 1 1 130px;
 }
 
 /* Short screens: pause and result cards have to fit or scroll */

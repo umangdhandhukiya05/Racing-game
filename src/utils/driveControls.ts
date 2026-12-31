@@ -3,6 +3,8 @@ export interface MergedDriveInput {
   steer: number // -1..1 (positive = steer left, negative = steer right)
   handbrake: boolean
   nitro: boolean
+  /** The brake is being asked for, even if the throttle is held against it */
+  brake: boolean
 }
 
 /** What the on-screen buttons are holding down. TouchControls writes it, the game loop reads it. */
@@ -143,5 +145,6 @@ export function readMergedDriveInput(
     steer,
     handbrake: keyHandbrake || drifting || holding || gpHandbrake,
     nitro: keyNitro || touchDrive.nitro || gpNitro,
+    brake: brakeVal > 0.5,
   }
 }

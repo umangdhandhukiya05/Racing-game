@@ -645,6 +645,49 @@
   transform: translateY(0);
 }
 
+.track-select__launch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.track-select__levels {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.track-select__levels-label {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #f87171;
+}
+
+.track-select__level {
+  min-width: 88px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(8, 10, 14, 0.78);
+  color: #d4d4d8;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.track-select__level[aria-pressed='true'] {
+  border-color: #f87171;
+  background: rgba(220, 38, 38, 0.85);
+  color: #ffffff;
+}
+
 .track-select__hint {
   font-size: 0.78rem;
   color: #cbd5e1;
@@ -829,5 +872,36 @@
   .track-select__sound-key,
   .track-select__hint {
     display: none;
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .track-select__launch {
+    gap: 5px;
+    justify-content: center;
+  }
+
+  /* The column is only as wide as the start button: caption on its own line, tight labels */
+  .track-select__levels {
+    /* Takes the start button's width without widening the column, which would crowd the cards */
+    width: 0;
+    min-width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 3px;
+  }
+
+  .track-select__levels-label {
+    flex-basis: 100%;
+    text-align: center;
+    font-size: 0.5rem;
+  }
+
+  .track-select__level {
+    min-width: 0;
+    flex: 1 1 auto;
+    padding: 6px 3px;
+    font-size: 0.52rem;
+    letter-spacing: 0;
   }
 }

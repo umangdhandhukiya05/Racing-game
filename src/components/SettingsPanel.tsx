@@ -70,6 +70,8 @@ export interface SettingsPanelProps {
   isTouch: boolean
   autoGas: boolean
   onToggleAutoGas: () => void
+  tutorialDone: boolean
+  onReplayTutorial: () => void
   onClose: () => void
 }
 
@@ -81,6 +83,8 @@ export function SettingsPanel({
   isTouch,
   autoGas,
   onToggleAutoGas,
+  tutorialDone,
+  onReplayTutorial,
   onClose,
 }: SettingsPanelProps) {
   return (
@@ -182,6 +186,21 @@ export function SettingsPanel({
             Button layout and size appear here on phones and tablets.
           </p>
         )}
+
+        <h3>Help</h3>
+        <div className="settings__row">
+          <span className="settings__label">Tutorial</span>
+          <div className="settings__choices">
+            <button
+              type="button"
+              className="settings__choice"
+              disabled={!tutorialDone}
+              onClick={onReplayTutorial}
+            >
+              {tutorialDone ? 'Show again' : 'Shows in your next run'}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   )

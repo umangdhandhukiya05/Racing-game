@@ -1,5 +1,7 @@
 import { useEffect, Suspense, useCallback, useRef, useState, type CSSProperties } from 'react'
 import { SettingsPanel } from './components/SettingsPanel'
+import { Tutorial } from './components/Tutorial'
+import { loadTutorialDone, saveTutorialDone, type TutorialTarget } from './utils/tutorial'
 import {
   BUTTON_SCALES,
   GRAPHICS_PRESETS,
@@ -21,6 +23,15 @@ import { MainMenu, type GameModeId } from './components/MainMenu'
 import { RacingLoader } from './components/RacingLoader'
 import { TouchControls } from './components/TouchControls'
 import { PauseIcon } from './components/TouchIcons'
+import {
+  CameraIcon,
+  FullscreenIcon,
+  PauseButton,
+  QuitIcon,
+  RestartIcon,
+  ResumeIcon,
+  SettingsIcon,
+} from './components/PauseButton'
 import { TouchSpeedometer } from './components/TouchSpeedometer'
 import { TrackSelectPage } from './components/TrackSelectPage'
 import { DEFAULT_TRACK_ID, TRACK_BY_ID, type TrackId } from './data/tracks'
@@ -193,6 +204,18 @@ export function App() {
       effects: settings.effectsVolume / 100,
     })
   }, [settings.masterVolume, settings.musicVolume, settings.effectsVolume])
+
+  const [tutorialDone, setTutorialDone] = useState(loadTutorialDone)
+  const [tipTarget, setTipTarget] = useState<TutorialTarget | null>(null)
+  const finishTutorial = useCallback(() => {
+    saveTutorialDone(true)
+    setTutorialDone(true)
+  }, [])
+  const replayTutorial = useCallback(() => {
+    racingAudio.playUiClick()
+    saveTutorialDone(false)
+    setTutorialDone(false)
+  }, [])
 
   const [autoGas, setAutoGas] = useState(loadAutoGas)
   const toggleAutoGas = useCallback(() => {
@@ -548,6 +571,8 @@ export function App() {
           soundMuted={soundMuted}
           onToggleSound={handleToggleSound}
           onSelectTrack={setSelectedTrackId}
+          difficulty={settings.difficulty}
+          onDifficulty={(difficulty) => updateSettings({ difficulty })}
           onStartRace={handleLaunchRace}
           onBack={() => setInTrackSelect(false)}
         />
@@ -581,6 +606,7 @@ export function App() {
             isTouch && settings.pedalSide === 'left' ? ' drive-hud--lefty' : ''
           }`}
           style={{ '--btn-scale': BUTTON_SCALES[settings.buttonSize] } as CSSProperties}
+          data-tip={tipTarget ?? undefined}
           onClick={(e) => {
             // Drop focus after a click so Space (handbrake) never re-triggers a HUD button
             if (e.target instanceof Element) e.target.closest('button')?.blur()
@@ -912,65 +938,63 @@ export function App() {
 
           {isPaused && !modeHud.carWrecked && !(selectedMode === 'race' && modeHud.raceFinished) && (
             <div className="drive-hud__results-backdrop" role="dialog" aria-label="Game Paused">
-              <div className="drive-hud__results-card">
+              <div className="drive-hud__results-card pause-card">
                 <div className="drive-hud__results-kicker">
                   {MODE_LABELS[selectedMode]} • {activeTrack.shortName}
+                  {selectedMode === 'race' && ` • ${settings.difficulty[0].toUpperCase()}${settings.difficulty.slice(1)}`}
                 </div>
                 <h2 className="drive-hud__results-title">PAUSED</h2>
                 {isTouch && (
-                  <div className="drive-hud__results-actions drive-hud__pause-options">
-                    <button type="button" className="drive-hud__results-btn" onClick={handleToggleSound}>
-                      SOUND: {soundMuted ? 'OFF' : 'ON'}
-                    </button>
-                    <button
-                      type="button"
-                      className="drive-hud__results-btn"
+                  <div className="pause-row">
+                    <PauseButton
+                      icon={<SoundIcon muted={soundMuted} size={22} />}
+                      onClick={handleToggleSound}
+                    >
+                      Sound: {soundMuted ? 'Off' : 'On'}
+                    </PauseButton>
+                    <PauseButton
+                      icon={<CameraIcon />}
                       onClick={() => {
                         racingAudio.playUiClick()
                         handleCycleCamera()
                       }}
                     >
-                      CAMERA: {CAMERA_MODES.find((cam) => cam.id === drivingCamMode)?.label.toUpperCase()}
-                    </button>
+                      Camera: {CAMERA_MODES.find((cam) => cam.id === drivingCamMode)?.label}
+                    </PauseButton>
                     {canFullscreen() && (
-                      <button type="button" className="drive-hud__results-btn" onClick={toggleFullscreen}>
-                        FULL SCREEN: {fullscreenOn ? 'ON' : 'OFF'}
-                      </button>
+                      <PauseButton icon={<FullscreenIcon />} onClick={toggleFullscreen}>
+                        Full screen: {fullscreenOn ? 'On' : 'Off'}
+                      </PauseButton>
                     )}
                   </div>
                 )}
-                <div className="drive-hud__results-actions">
-                  <button
-                    type="button"
-                    className="drive-hud__results-btn drive-hud__results-btn--primary"
+                <div className="pause-row">
+                  <PauseButton
+                    primary
+                    icon={<ResumeIcon />}
                     onClick={() => {
                       racingAudio.playUiClick()
                       if (wantsFullscreenRef.current) void enterFullscreen()
                       setIsPaused(false)
                     }}
                   >
-                    RESUME
-                  </button>
-                  <button
-                    type="button"
-                    className="drive-hud__results-btn"
-                    onClick={handleRestartRace}
-                  >
-                    RESTART
-                  </button>
-                  <button type="button" className="drive-hud__results-btn" onClick={openSettings}>
-                    SETTINGS
-                  </button>
-                  <button
-                    type="button"
-                    className="drive-hud__results-btn"
+                    Resume
+                  </PauseButton>
+                  <PauseButton icon={<RestartIcon />} onClick={handleRestartRace}>
+                    Restart
+                  </PauseButton>
+                  <PauseButton icon={<SettingsIcon />} onClick={openSettings}>
+                    Settings
+                  </PauseButton>
+                  <PauseButton
+                    icon={<QuitIcon />}
                     onClick={() => {
                       racingAudio.playUiClick()
                       handleReturnToLobby()
                     }}
                   >
-                    QUIT GAME
-                  </button>
+                    Quit game
+                  </PauseButton>
                 </div>
               </div>
             </div>
@@ -1022,6 +1046,16 @@ export function App() {
 
           {isTouch && !gamePaused && !runOver && (
             <TouchControls onGrid={modeHud.countdown > 0} autoGas={autoGas} />
+          )}
+
+          {!tutorialDone && !runOver && (
+            <Tutorial
+              active={!gamePaused && !settingsOpen && modeHud.countdown === 0}
+              isTouch={isTouch}
+              autoGas={autoGas}
+              onTarget={setTipTarget}
+              onFinish={finishTutorial}
+            />
           )}
 
           <div className="drive-hud__bottom-stack">
@@ -1094,6 +1128,8 @@ export function App() {
           isTouch={isTouch}
           autoGas={autoGas}
           onToggleAutoGas={toggleAutoGas}
+          tutorialDone={tutorialDone}
+          onReplayTutorial={replayTutorial}
           onClose={() => setSettingsOpen(false)}
         />
       )}
@@ -1132,6 +1168,7 @@ export function App() {
                 onCinematicChange={setCinematicLabel}
                 onTelemetryChange={handleTelemetryChange}
                 onModeHudChange={handleModeHudChange}
+                difficulty={settings.difficulty}
                 shadowMapSize={graphics.shadowMapSize}
               />
             </Physics>
