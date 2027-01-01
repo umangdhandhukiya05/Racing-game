@@ -100,6 +100,7 @@ The **Inventory** screen is where you unlock, choose and repaint cars. Each pain
 Open from the main menu or the pause menu. Settings and progress are saved in the browser.
 
 - **Graphics:** Low, Medium, High (sharpness and shadows). Try Low if the game is not smooth.
+- **Frame rate (touch screens):** 30 keeps the phone cooler, 60 is smoother. 30 is the default.
 - **Sound:** on/off, and master, music and effects volume
 - **Controls (touch screens):** righty or lefty layout, button size, auto gas
 - **Help:** show the tutorial again
@@ -129,14 +130,19 @@ npm run preview          # serve the built game
 | `src/utils/` | Driving input, handling, nitro, combos, audio, saved data |
 | `src/data/` | Cars, tracks, engine recordings |
 | `public/assets/` | 3D models, sky images, sounds |
+| `public/assets/phone/` | Lighter copies of the models and sky, loaded on phones and tablets |
+| `scripts/build-phone-assets.mjs` | Makes those lighter copies |
 | `public/icons/` | App icons for the Home Screen |
 
 To change how the car corners and steers, edit `src/utils/carHandling.ts`.
 
+After changing a car, driver, track or day sky file in `public/assets/`, build its phone copy again, or phones keep
+showing the old one. The steps are at the top of `scripts/build-phone-assets.mjs`.
+
 ## Known limits
 
-- The game is a large download, about 100 MB by the first race, so the first load is slow on mobile
-  data.
+- The game is a large download: about 25 to 45 MB by the first race on a phone and 55 to 115 MB on a
+  computer, depending on the track. The first load is slow on mobile data.
 - It does not work offline.
 
 ## Sound credits

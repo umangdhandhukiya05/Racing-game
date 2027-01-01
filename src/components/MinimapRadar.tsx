@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react'
+import { IS_PHONE } from '../utils/device'
+import { startFrameLoop } from '../utils/frameLoop'
 import { liveHudTelemetry } from '../utils/hudTelemetry'
 
 interface MinimapRadarProps {
@@ -10,8 +12,6 @@ export function MinimapRadar({ size = 158 }: MinimapRadarProps) {
   const northBadgeRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    let rafId = 0
-
     const draw = () => {
       const canvas = canvasRef.current
       if (canvas) {
@@ -202,7 +202,7 @@ export function MinimapRadar({ size = 158 }: MinimapRadarProps) {
           ctx.save()
           ctx.translate(cx, anchorY)
           ctx.shadowColor = 'rgba(0, 0, 0, 0.75)'
-          ctx.shadowBlur = 5
+          ctx.shadowBlur = IS_PHONE ? 0 : 5
           ctx.beginPath()
           ctx.moveTo(0, -8.5)
           ctx.lineTo(6.2, 6.5)
@@ -236,12 +236,9 @@ export function MinimapRadar({ size = 158 }: MinimapRadarProps) {
           }
         }
       }
-
-      rafId = window.requestAnimationFrame(draw)
     }
 
-    rafId = window.requestAnimationFrame(draw)
-    return () => window.cancelAnimationFrame(rafId)
+    return startFrameLoop(IS_PHONE ? 15 : 60, draw)
   }, [size])
 
   return (

@@ -11,6 +11,7 @@ import {
   SRGBColorSpace,
   Vector3,
 } from 'three'
+import { IS_PHONE } from './device'
 import { applyZignutsNumberPlate, attachZignutsRearGlassLogo } from './carLicensePlate'
 
 const NON_DAMAGE_MATERIAL_PATTERN =
@@ -23,6 +24,8 @@ export interface DeformTargetMesh {
   mesh: Mesh
   geometry: BufferGeometry
   origPositions: Float32Array
+  /** Colours before any damage; null on glass */
+  origColors: Float32Array | null
   localBounds: Box3
   isGlass: boolean
   isPaintShell: boolean
@@ -183,7 +186,9 @@ export function prepareDamageableCar(
 
   cloned.traverse((obj) => {
     if (!(obj instanceof Mesh)) return
-    obj.castShadow = true
+    // On phones the shell and wheels are enough for a car-shaped shadow
+    const partName = ([] as Material[]).concat(obj.material)[0]?.name ?? ''
+    obj.castShadow = !IS_PHONE || /^(Paint_|Race_|Body_Matte|Under_Matte)/.test(partName)
     obj.receiveShadow = true
 
     if (
@@ -215,11 +220,21 @@ export function prepareDamageableCar(
 
     const origPositions = (posAttr.array as Float32Array).slice()
 
+    let origColors: Float32Array | null = null
     if (isGlass) {
       applyGlassPlanarUVs(geo)
     } else {
-      const colors = new Float32Array(posAttr.count * 3)
-      colors.fill(1)
+      // Phone models carry paint in their vertices; on the full models every vertex is white
+      const baked = geo.getAttribute('color')
+      const colors = new Float32Array(posAttr.count * 3).fill(1)
+      if (baked) {
+        for (let i = 0; i < posAttr.count; i++) {
+          colors[i * 3] = baked.getX(i)
+          colors[i * 3 + 1] = baked.getY(i)
+          colors[i * 3 + 2] = baked.getZ(i)
+        }
+      }
+      origColors = colors.slice()
       geo.setAttribute('color', new BufferAttribute(colors, 3))
     }
 
@@ -263,6 +278,7 @@ export function prepareDamageableCar(
       mesh: obj,
       geometry: geo,
       origPositions,
+      origColors,
       localBounds,
       isGlass,
       isPaintShell,
@@ -574,8 +590,8 @@ export function resetCarDamage(rig: DamageableCarRig): void {
     target.geometry.computeVertexNormals()
 
     const colorAttr = target.geometry.getAttribute('color') as BufferAttribute | undefined
-    if (colorAttr) {
-      ;(colorAttr.array as Float32Array).fill(1)
+    if (colorAttr && target.origColors) {
+      ;(colorAttr.array as Float32Array).set(target.origColors)
       colorAttr.needsUpdate = true
     }
   }

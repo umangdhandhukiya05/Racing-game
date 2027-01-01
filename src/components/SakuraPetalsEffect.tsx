@@ -11,6 +11,7 @@ import {
   ShapeGeometry,
   Vector3,
 } from 'three'
+import { IS_PHONE } from '../utils/device'
 
 const PETAL_PALETTE = ['#fbcfe8', '#f9a8d4', '#f472b6', '#fdf2f8', '#fda4af']
 
@@ -93,7 +94,7 @@ export const SakuraPetalsEffect = memo(function SakuraPetalsEffect({
 
   // Fallen petals spread naturally along the 3.0 km road (denser near edges, lighter in lanes)
   const fallenInst = useMemo(() => {
-    const count = 1350
+    const count = IS_PHONE ? 600 : 1350
     const inst = new InstancedMesh(petalGeo, fallenMat, count)
     inst.castShadow = false
     inst.receiveShadow = true
@@ -137,7 +138,7 @@ export const SakuraPetalsEffect = memo(function SakuraPetalsEffect({
   }, [petalGeo, fallenMat, curve])
 
   // Floating snow-like petals in a 90m x 22m x 90m camera-centered wrap volume
-  const FLOAT_COUNT = 380
+  const FLOAT_COUNT = IS_PHONE ? 140 : 380
   const floatVolumeXZ = 90
   const floatVolumeY = 22
   const floatStates = useMemo<FloatingPetalState[]>(() => {

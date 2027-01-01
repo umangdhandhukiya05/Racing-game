@@ -115,6 +115,17 @@ export function SettingsPanel({
           ]}
           onPick={(graphics) => onChange({ graphics })}
         />
+        {isTouch && (
+          <Choice
+            label="Frame rate"
+            value={settings.frameRate}
+            options={[
+              { id: '30', name: '30', hint: 'Cooler phone' },
+              { id: '60', name: '60', hint: 'Smoother' },
+            ]}
+            onPick={(frameRate) => onChange({ frameRate })}
+          />
+        )}
 
         <h3>Sound</h3>
         <Choice

@@ -1,8 +1,9 @@
 import { Environment, useEnvironment } from '@react-three/drei'
 import type { Euler } from '@react-three/fiber'
+import { deviceAsset } from '../utils/device'
 
 export const GAME_HDRI_URL = '/assets/hdri/purple_foil_room_1k.hdr'
-export const DAY_HDRI_URL = '/assets/hdri/clarens_midday_4k.hdr'
+export const DAY_HDRI_URL = deviceAsset('/assets/hdri/clarens_midday_4k.hdr')
 
 useEnvironment.preload({ files: GAME_HDRI_URL })
 

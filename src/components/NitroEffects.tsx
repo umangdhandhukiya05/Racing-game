@@ -18,6 +18,7 @@ import {
   SpriteMaterial,
   Vector3,
 } from 'three'
+import { IS_PHONE } from '../utils/device'
 
 export interface NitroEmitState {
   active: boolean
@@ -553,14 +554,14 @@ export function NitroTailFlames({ activeRef, exhaustOffsets }: NitroTailFlamesPr
       </group>
 
       {/* Keep PointLight permanently mounted outside visibility toggles so NUM_POINT_LIGHTS never triggers shader recompiles */}
-      <pointLight
+      {!IS_PHONE && <pointLight
         ref={lightRef}
         position={[0, avgY + 0.14, rearZ - 0.55]}
         color="#38bdf8"
         intensity={0}
         distance={7.8}
         decay={2}
-      />
+      />}
     </group>
   )
 }

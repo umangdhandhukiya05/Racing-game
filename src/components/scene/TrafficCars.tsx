@@ -13,6 +13,7 @@ import { Box3, CatmullRomCurve3, Euler, Mesh, Object3D, Quaternion, Vector3 } fr
 import type { GameModeId } from '../MainMenu'
 import { type TrackConfig } from '../../data/tracks'
 import { BOT_PAINT_SWATCHES, VEHICLE_BY_ID, VEHICLES, type VehicleId } from '../../data/vehicles'
+import { IS_PHONE } from '../../utils/device'
 import { buildRaceBotProfiles, type AiDifficulty, type RaceBotPaceProfile } from '../../utils/vehiclePhysics'
 import { buildVehicleLightsRig, updateVehicleLightsMaterials } from '../../utils/carLights'
 import { NitroTailFlames } from '../NitroEffects'
@@ -24,6 +25,9 @@ import { getGridProgressSlots, shuffleArray, wrappedProgressOffset } from './tra
 import { getVehicleGeometryHulls } from './vehicleHulls'
 import { holdWheelsToRoad, sampleVehicleGroundSurface } from './groundSampling'
 import { triggerWorldImpactDamage } from './impactDamage'
+
+/** On phones, other cars are drawn up to this distance (metres) */
+const PHONE_CAR_RANGE_M = 260
 
 export interface TrafficRuntimeState {
   id: string
@@ -652,6 +656,9 @@ function TrafficCar({
     })
 
     if (visualGroupRef.current) {
+      // A car this far off is a few pixels tall, yet costs as much to draw as a near one
+      visualGroupRef.current.visible =
+        !IS_PHONE || scratchPos.distanceTo(state.camera.position) < PHONE_CAR_RANGE_M
       visualGroupRef.current.position.set(
         scratchPos.x,
         botYRef.current + groundOffsetY,

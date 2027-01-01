@@ -1,14 +1,18 @@
+import { IS_PHONE } from './device'
 import type { AiDifficulty } from './vehiclePhysics'
 
 /** Player options that are kept between visits. */
 
 export type GraphicsQuality = 'low' | 'medium' | 'high'
+/** Phones only: 30 frames a second keeps the phone cooler, 60 looks smoother */
+export type FrameRate = '30' | '60'
 export type ButtonSize = 'small' | 'medium' | 'large'
 /** Which side of a phone screen holds gas and brake. Steering takes the other side. */
 export type PedalSide = 'right' | 'left'
 
 export interface GameSettings {
   graphics: GraphicsQuality
+  frameRate: FrameRate
   /** Volumes are whole percentages, 0 to 100 */
   masterVolume: number
   musicVolume: number
@@ -22,11 +26,17 @@ export interface GameSettings {
 export const GRAPHICS_PRESETS: Record<
   GraphicsQuality,
   { dpr: number | [number, number]; shadowMapSize: number }
-> = {
-  low: { dpr: 0.85, shadowMapSize: 0 }, // 0 turns shadows off
-  medium: { dpr: [1, 1.5], shadowMapSize: 1024 },
-  high: { dpr: [1, 2], shadowMapSize: 2048 },
-}
+> = IS_PHONE
+  ? {
+      low: { dpr: 0.85, shadowMapSize: 0 }, // 0 turns shadows off
+      medium: { dpr: 1.25, shadowMapSize: 1024 },
+      high: { dpr: [1, 1.75], shadowMapSize: 1024 },
+    }
+  : {
+      low: { dpr: 0.85, shadowMapSize: 0 },
+      medium: { dpr: [1, 1.5], shadowMapSize: 1024 },
+      high: { dpr: [1, 2], shadowMapSize: 2048 },
+    }
 
 export const BUTTON_SCALES: Record<ButtonSize, number> = {
   small: 0.85,
@@ -40,6 +50,7 @@ const SETTINGS_KEY = 'zigrace.settings'
 export function defaultSettings(isTouch: boolean): GameSettings {
   return {
     graphics: isTouch ? 'medium' : 'high',
+    frameRate: '30',
     masterVolume: 100,
     musicVolume: 100,
     effectsVolume: 100,
@@ -66,6 +77,7 @@ export function loadSettings(isTouch: boolean): GameSettings {
     const saved = JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? '{}') ?? {}
     return {
       graphics: oneOf(saved.graphics, ['low', 'medium', 'high'], fallback.graphics),
+      frameRate: oneOf(saved.frameRate, ['30', '60'], fallback.frameRate),
       masterVolume: percent(saved.masterVolume, fallback.masterVolume),
       musicVolume: percent(saved.musicVolume, fallback.musicVolume),
       effectsVolume: percent(saved.effectsVolume, fallback.effectsVolume),

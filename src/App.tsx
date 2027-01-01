@@ -16,6 +16,7 @@ import { GameScene, type DrivingCameraMode } from './components/GameScene'
 import { GarageShowroom } from './components/GarageShowroom'
 import { CurrencyCoinIcon, SoundIcon } from './components/HudIcons'
 import { InstallGuide } from './components/InstallGuide'
+import { FrameLimiter } from './components/scene/FrameLimiter'
 import { InventoryPage } from './components/InventoryPage'
 import { MinimapRadar } from './components/MinimapRadar'
 import { NitroMeter, NitroSpeedOverlay } from './components/NitroMeter'
@@ -54,6 +55,7 @@ import {
   isFullscreen,
   onFullscreenChange,
 } from './utils/fullscreen'
+import { IS_PHONE } from './utils/device'
 import { installGuideSeen, markInstallGuideSeen } from './utils/installGuide'
 import { loadAutoGas, saveAutoGas } from './utils/driveControls'
 import { racingAudio } from './utils/racingAudio'
@@ -529,6 +531,10 @@ export function App() {
   }, [needsRotate, raceUnderway, runOver])
 
   const gamePaused = isPaused || !loaderDone || needsRotate
+
+  // Drawing fewer frames is what keeps a phone cool. Nothing moves while paused, so that needs few.
+  const isStill = started && loaderDone && gamePaused
+  const phoneFps = isStill ? 10 : started ? Number(settings.frameRate) : 30
 
   // The minimap draws on a canvas, so it needs its real size: the same unit as the touch CSS
   const touchUnit = Math.max(0.86, Math.min(1.4, Math.min(window.innerWidth, window.innerHeight) / 390))
@@ -1167,9 +1173,12 @@ export function App() {
 
       <Canvas
         shadows
+        frameloop={IS_PHONE ? 'never' : 'always'}
+        gl={IS_PHONE ? { powerPreference: 'default' } : undefined}
         dpr={graphics.dpr}
         camera={{ position: [-122, 2.2, 156], fov: 46, near: 0.2, far: 1000 }}
       >
+        {IS_PHONE && <FrameLimiter fps={phoneFps} />}
         <Suspense fallback={null}>
           {inInventory ? (
             <GarageShowroom

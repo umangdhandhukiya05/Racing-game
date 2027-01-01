@@ -1112,3 +1112,13 @@ body,
     transform-origin: bottom right;
   }
 }
+
+/* Blurring the moving game behind a panel is redone every frame, which heats phones up */
+@media (pointer: coarse) {
+  *,
+  *::before,
+  *::after {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}

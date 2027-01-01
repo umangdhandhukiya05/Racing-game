@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo } from 'react'
 import { useGLTF } from '@react-three/drei'
+import { useFrame } from '@react-three/fiber'
 import {
   CoefficientCombineRule,
   CuboidCollider,
@@ -24,6 +25,7 @@ import {
   Vector3,
 } from 'three'
 import { type TrackConfig } from '../../data/tracks'
+import { IS_PHONE } from '../../utils/device'
 import { liveHudTelemetry } from '../../utils/hudTelemetry'
 import { generateTrackBoostPads, type BoostPadConfig } from '../BoostPad'
 import { type StreetPoleKind, type StreetPolePart, type StreetPoleSpawn } from '../InteractiveProps'
@@ -32,6 +34,7 @@ import { SakuraPetalsEffect } from '../SakuraPetalsEffect'
 import { BUILDING_COLLIDER_PATTERN, CURB_RAMP_MATERIALS, ROAD_TRIMESH_COLLIDER_PATTERN, SIDEWALK_CURB_MATERIALS, type StaticSurfaceKind } from './colliderSurfaces'
 import { applyBoxProjectedUVs, createSurfaceTexture } from './surfaceTextures'
 import { buildSidewalkTrimesh, collectAsphaltBorderCells, extractTrimeshFromMesh } from './groundSampling'
+import { buildStaticBatch } from './staticBatch'
 import { extractBlossomTrackCurve, extractNewMapTrackCurve, extractTrackCurve } from './trackCurves'
 
 const BUILDING_TINTS: Record<string, string> = {
@@ -52,6 +55,9 @@ const WORLD_TILED_SURFACE_MATERIALS = new Set([
   'MAT_Curb',
   'MAT_Barrier',
 ])
+
+/** Keeps the road sharp into the distance; phones have less to spend on it */
+const MAP_ANISOTROPY = IS_PHONE ? 2 : 8
 
 interface BuildingCuboidData {
   key: string
@@ -293,7 +299,7 @@ export const ClassicMap = memo(function ClassicMap({
     }
   }, [surfaceTextures])
 
-  const { buildingCuboids, roadTrimeshes, trackCurve, streetPoles } = useMemo(() => {
+  const { buildingCuboids, roadTrimeshes, trackCurve, streetPoles, batch } = useMemo(() => {
     const fixedMaterials = new Set<MeshStandardMaterial>()
     const cuboids: BuildingCuboidData[] = []
     const trimeshes: RoadTrimeshData[] = []
@@ -337,7 +343,7 @@ export const ClassicMap = memo(function ClassicMap({
           }
           if (mat.map) {
             mat.map.colorSpace = SRGBColorSpace
-            mat.map.anisotropy = 8
+            mat.map.anisotropy = MAP_ANISOTROPY
             mat.map.needsUpdate = true
           }
           mat.needsUpdate = true
@@ -382,7 +388,7 @@ export const ClassicMap = memo(function ClassicMap({
           }
           if (mat.map) {
             mat.map.colorSpace = SRGBColorSpace
-            mat.map.anisotropy = 8
+            mat.map.anisotropy = MAP_ANISOTROPY
             mat.map.needsUpdate = true
           }
           mat.needsUpdate = true
@@ -430,7 +436,7 @@ export const ClassicMap = memo(function ClassicMap({
           mat.map.channel = 0
           mat.map.wrapS = RepeatWrapping
           mat.map.wrapT = RepeatWrapping
-          mat.map.anisotropy = 8
+          mat.map.anisotropy = MAP_ANISOTROPY
           mat.map.needsUpdate = true
         }
 
@@ -722,8 +728,12 @@ export const ClassicMap = memo(function ClassicMap({
           ? extractBlossomTrackCurve(scene)
           : extractTrackCurve(scene),
       streetPoles: poleSpawns,
+      batch: buildStaticBatch(scene),
     }
   }, [scene, surfaceTextures, track.isTunnelCircuit, track.isBlossomCircuit])
+
+  useEffect(() => () => batch.dispose(), [batch])
+  useFrame(({ camera }) => batch.updateForCamera(camera.position))
 
   useEffect(() => {
     onCurveReady(trackCurve)
@@ -811,7 +821,7 @@ export const ClassicMap = memo(function ClassicMap({
 
   return (
     <>
-      <primitive object={scene} />
+      <primitive object={batch.group} />
       {track.isBlossomCircuit && trackCurve && (
         <SakuraPetalsEffect curve={trackCurve} />
       )}

@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { useGLTF } from '@react-three/drei'
-import { Mesh, Object3D } from 'three'
+import { Mesh, Object3D, Vector3 } from 'three'
 import { SkeletonUtils } from 'three-stdlib'
+import { deviceAsset, IS_PHONE } from '../../utils/device'
 
-export const BIKER_MODEL_URL = '/assets/models/characters/biker_rigged_tpose.glb'
+export const BIKER_MODEL_URL = deviceAsset('/assets/models/characters/biker_rigged_tpose.glb')
+/** On phones, drivers of other cars are left out beyond this distance (metres) */
+const RIVAL_DRIVER_RANGE_M = 40
+const scratchPos = new Vector3()
+
 interface SeatedDriverProps {
   steerAngleRef: React.RefObject<number>
   seatPosition: [number, number, number]
@@ -35,7 +40,7 @@ export function SeatedDriver({
     driverScene.traverse((obj) => {
       if (obj.name) bones[obj.name] = obj
       if (obj instanceof Mesh) {
-        obj.castShadow = true
+        obj.castShadow = !IS_PHONE
         obj.receiveShadow = true
         obj.frustumCulled = false
       }
@@ -84,7 +89,12 @@ export function SeatedDriver({
     bonesRef.current = bones
   }, [driverScene])
 
-  useFrame(() => {
+  useFrame(({ camera }) => {
+    if (IS_PHONE && cloneRig) {
+      driverScene.visible =
+        driverScene.getWorldPosition(scratchPos).distanceTo(camera.position) < RIVAL_DRIVER_RANGE_M
+      if (!driverScene.visible) return
+    }
     const steer = steerAngleRef.current
     const { Head, Spine2, LeftArm, RightArm } = bonesRef.current
 
