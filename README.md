@@ -95,6 +95,26 @@ prize.
 The **Inventory** screen is where you unlock, choose and repaint cars. Each paint colour costs
 100 CR, and the factory colour is free.
 
+## Play with friends
+
+Up to 5 players race on the same track in a private room.
+
+1. Choose **Play with Friends** in the main menu, type your name and create a room.
+2. Send the 4-letter code or the invite link to your friends.
+3. When everyone is ready, the host picks the track and starts. Computer cars can fill the empty places.
+
+The race does not stop when you open the menu. If a player is gone for 20 seconds, a computer drives
+their car. Crashes between players can look slightly different on each screen.
+
+**On one Wi-Fi:** run `npm run dev -- --host` and have everyone, you included, open the "Network"
+address. An invite link made from `localhost` only works on that computer.
+
+**Online:** the rooms need a small server that keeps running, separate from the game's website.
+
+- Host the `server/` folder on a service that runs Node.js, such as Render. Build command
+  `npm install`, start command `npm start`. Set `ALLOWED_ORIGIN` to the game's address.
+- Build the game with `VITE_ROOM_SERVER_URL` set to the server's address.
+
 ## Settings
 
 Open from the main menu or the pause menu. Settings and progress are saved in the browser.
@@ -115,6 +135,8 @@ npm run dev              # local development
 npm run dev -- --host    # also reachable from a phone on the same Wi-Fi
 npm run build            # type check, then build into dist/
 npm run preview          # serve the built game
+npm test                 # test the room server
+npm run server           # room server by itself; dev and preview already include it
 ```
 
 `dist/` is build output and is not kept in git. Build it on the machine or service that deploys.
@@ -128,6 +150,8 @@ npm run preview          # serve the built game
 | `src/components/scene/` | Maps, traffic and rivals, road sampling, effects |
 | `src/components/` | Menus, HUD widgets, on-screen controls, inventory showroom |
 | `src/utils/` | Driving input, handling, nitro, combos, audio, saved data |
+| `src/net/friends.ts` | Racing with friends: connection, room and car positions |
+| `server/` | The room server |
 | `src/data/` | Cars, tracks, engine recordings |
 | `public/assets/` | 3D models, sky images, sounds |
 | `public/assets/phone/` | Lighter copies of the models and sky, loaded on phones and tablets |

@@ -25,6 +25,7 @@ import type { ModeHudState, RacerStanding } from '../App'
 import type { GameModeId } from './MainMenu'
 import { DEFAULT_TRACK_ID, TRACK_BY_ID, type TrackConfig, type TrackId } from '../data/tracks'
 import { VEHICLE_BY_ID, VEHICLES, type VehicleId } from '../data/vehicles'
+import { raceSeconds, reportCar, reportFinish, type FriendsRace } from '../net/friends'
 import { consumeTouchReset, readMergedDriveInput } from '../utils/driveControls'
 import { computeGearAndRpm, liveHudTelemetry } from '../utils/hudTelemetry'
 import {
@@ -76,9 +77,10 @@ import { BIKER_MODEL_URL, SeatedDriver } from './scene/SeatedDriver'
 import { CINEMATIC_SHOTS, SHOT_DURATION_SEC } from './scene/cinematicShots'
 import { CarExplosionEffect, type CarExplosionState } from './scene/CarExplosionEffect'
 import { ClassicMap } from './scene/ClassicMap'
+import { FriendsCars } from './scene/FriendsCars'
 import { ModeTrafficVehicles, type TrafficRuntimeState } from './scene/TrafficCars'
 import { RACE_COUNTDOWN_STEP_SEC, RACE_COUNTDOWN_TOTAL_SEC, RACE_TOTAL_LAPS, WORLD_UP } from './scene/sceneConstants'
-import { TRACK_PROGRESS_SEGMENTS, getGridProgressSlots, projectTrackProgress, wrappedProgressOffset } from './scene/trackMath'
+import { TRACK_PROGRESS_SEGMENTS, getGridPlaces, getGridProgressSlots, projectTrackProgress, wrappedProgressOffset } from './scene/trackMath'
 import { TunnelAtmosphereController } from './scene/TunnelAtmosphere'
 import { getColliderSurface } from './scene/colliderSurfaces'
 import { getVehicleGeometryHulls } from './scene/vehicleHulls'
@@ -100,6 +102,7 @@ interface HeroDriveVehicleProps {
   vehicleId: VehicleId
   playerPaintHex?: string | null
   selectedMode: GameModeId
+  friendsRace: FriendsRace | null
   started: boolean
   paused?: boolean
   raceSessionId: number
@@ -132,6 +135,7 @@ function HeroDriveVehicle({
   vehicleId,
   playerPaintHex = null,
   selectedMode,
+  friendsRace,
   started,
   paused = false,
   raceSessionId,
@@ -338,6 +342,7 @@ function HeroDriveVehicle({
     bestFinishPos: 1,
   })
   const curveSamplesRef = useRef<Vector3[] | null>(null)
+  const finishReportedRef = useRef(false)
 
   // Reusable scratch vectors to avoid per-frame allocations
   const scratchPos = useMemo(() => new Vector3(), [])
@@ -437,13 +442,17 @@ function HeroDriveVehicle({
     } else {
       const curve = trackCurveRef.current
       if (selectedMode === 'race' && curve) {
-        // Line player up at staggered P5 grid slot behind the 4 bots & Start/Finish line
-        const gridSlots = getGridProgressSlots(curve.getLength(), track)
-        const gridT = gridSlots.player
+        // Line up at the back of the staggered grid, or with friends at the place the server gave
+        const places = getGridPlaces(curve.getLength(), track)
+        const gridPlace = friendsRace
+          ? Math.max(0, friendsRace.entries.findIndex((e) => e.id === friendsRace.myId))
+          : places.length - 1
+        const totalRacers = friendsRace?.entries.length ?? 5
+        const { progress: gridT, lane } = places[gridPlace]
         const gridPt = curve.getPointAt(gridT)
         const gridTan = curve.getTangentAt(gridT).normalize()
         const gridLeft = new Vector3().crossVectors(WORLD_UP, gridTan).normalize()
-        gridPt.addScaledVector(gridLeft, -2.4)
+        gridPt.addScaledVector(gridLeft, lane)
         const gridYaw = Math.atan2(gridTan.x, gridTan.z)
 
         poseRef.current = {
@@ -475,14 +484,14 @@ function HeroDriveVehicle({
           damagePct: 0,
           carWrecked: false,
           finishTimeSec: null,
-          bestFinishPos: 5,
+          bestFinishPos: gridPlace + 1,
         }
         onModeHudChange({
           countdown: 1,
           lap: 1,
           totalLaps: RACE_TOTAL_LAPS,
-          position: 5,
-          totalRacers: 5,
+          position: gridPlace + 1,
+          totalRacers,
           score: 0,
           nearMisses: 0,
           distanceKm: 0,
@@ -612,6 +621,7 @@ function HeroDriveVehicle({
   }, [
     started,
     selectedMode,
+    friendsRace,
     raceSessionId,
     groundOffsetY,
     damageRig,
@@ -857,7 +867,8 @@ function HeroDriveVehicle({
 
       const keys = keysRef.current
       const tracker = modeTrackerRef.current
-      tracker.elapsed += dt
+      // With friends everyone follows the server's clock, so the start and the times are the same
+      tracker.elapsed = friendsRace ? Math.max(tracker.elapsed, raceSeconds()) : tracker.elapsed + dt
 
       // Handle 1 - 2 - 3 - GO! pre-race countdown in Race mode
       let countdownNum = 0
@@ -1499,6 +1510,24 @@ function HeroDriveVehicle({
         tracker.lap += 1
       }
 
+      if (friendsRace) {
+        reportCar(friendsRace.myId, {
+          x: scratchPos.x,
+          y: scratchPos.y,
+          z: scratchPos.z,
+          yaw: headingRef.current,
+          speed: newFwdSpeed,
+          steer: wheelVisualSteerRef.current,
+          progress: tracker.cumulativeProgress,
+          lap: tracker.lap,
+          nitro: nitroStep.active,
+        })
+        if (tracker.finishTimeSec !== null && !finishReportedRef.current) {
+          reportFinish(friendsRace.myId, tracker.finishTimeSec)
+        }
+        finishReportedRef.current = tracker.finishTimeSec !== null
+      }
+
       let racePosition = 1
       const trafficList = trafficStatesRef.current
       const playerTotalProgress = tracker.cumulativeProgress
@@ -1508,8 +1537,8 @@ function HeroDriveVehicle({
       if (selectedMode === 'race') {
         standingsList.push({
           id: 'player',
-          name: vehicle.name,
-          colorHex: '#ef4444',
+          name: friendsRace?.entries.find((e) => e.id === friendsRace.myId)?.name ?? vehicle.name,
+          colorHex: (friendsRace && playerPaintHex) || '#ef4444',
           isPlayer: true,
           position: 1,
           lap: tracker.lap,
@@ -1672,7 +1701,11 @@ function HeroDriveVehicle({
           lap: tracker.lap,
           totalLaps: RACE_TOTAL_LAPS,
           position: racePosition,
-          totalRacers: selectedMode === 'race' ? Math.max(5, standingsList.length) : 1,
+          totalRacers: friendsRace
+            ? friendsRace.entries.length
+            : selectedMode === 'race'
+              ? Math.max(5, standingsList.length)
+              : 1,
           score: tracker.score,
           nearMisses: tracker.nearMisses,
           distanceKm: tracker.distanceMeters / 1000,
@@ -2447,6 +2480,8 @@ export interface GameSceneProps {
   vehicleId: VehicleId
   playerPaintHex?: string | null
   selectedMode: GameModeId
+  /** Set during a race in a private room; null against computer cars only */
+  friendsRace?: FriendsRace | null
   started: boolean
   paused?: boolean
   raceSessionId: number
@@ -2467,6 +2502,7 @@ export const GameScene = memo(function GameScene({
   vehicleId,
   playerPaintHex = null,
   selectedMode,
+  friendsRace = null,
   started,
   paused = false,
   raceSessionId,
@@ -2739,6 +2775,7 @@ export const GameScene = memo(function GameScene({
         vehicleId={vehicleId}
         playerPaintHex={playerPaintHex}
         selectedMode={selectedMode}
+        friendsRace={friendsRace}
         started={started}
         paused={paused}
         raceSessionId={raceSessionId}
@@ -2773,7 +2810,20 @@ export const GameScene = memo(function GameScene({
         slowMoRef={wreckSlowMoRef}
       />
 
-      {started && (
+      {started && friendsRace && (
+        <FriendsCars
+          race={friendsRace}
+          track={track}
+          trackCurveRef={trackCurveRef}
+          trafficStatesRef={trafficStatesRef}
+          racePausedRef={racePausedRef}
+          userPausedRef={userPausedRef}
+          wreckSlowMoRef={wreckSlowMoRef}
+          playerProgressRef={playerRaceProgressRef}
+        />
+      )}
+
+      {started && !friendsRace && (
         <ModeTrafficVehicles
           difficulty={difficulty}
           track={track}

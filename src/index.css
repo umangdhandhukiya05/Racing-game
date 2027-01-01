@@ -1122,3 +1122,9 @@ body,
     backdrop-filter: none !important;
   }
 }
+
+.pause-note {
+  margin: -4px 0 8px;
+  font-size: 0.85rem;
+  color: #d4d4d8;
+}

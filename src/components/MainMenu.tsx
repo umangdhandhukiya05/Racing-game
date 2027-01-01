@@ -53,6 +53,7 @@ export interface MainMenuProps {
   cinematicLabel: string
   onOpenInventory: () => void
   onOpenSettings: () => void
+  onOpenFriends: () => void
   onStart: () => void
 }
 
@@ -70,6 +71,7 @@ export function MainMenu({
   cinematicLabel,
   onOpenInventory,
   onOpenSettings,
+  onOpenFriends,
   onStart,
 }: MainMenuProps) {
   const [activeTab, setActiveTab] = useState<MenuTab | null>(null)
@@ -126,6 +128,11 @@ export function MainMenu({
             >
               <span>Modes</span>
               <span className="main-menu__item-tag">{activeModeLabel}</span>
+            </button>
+
+            <button type="button" className="main-menu__item" onClick={onOpenFriends}>
+              <span>Play with Friends</span>
+              <span className="main-menu__item-tag">Private room</span>
             </button>
 
             <button

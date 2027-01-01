@@ -14,20 +14,21 @@ import type { GameModeId } from '../MainMenu'
 import { type TrackConfig } from '../../data/tracks'
 import { BOT_PAINT_SWATCHES, VEHICLE_BY_ID, VEHICLES, type VehicleId } from '../../data/vehicles'
 import { IS_PHONE } from '../../utils/device'
+import { leadingProgress, raceSeconds, reportCar, reportFinish, type CarState } from '../../net/friends'
 import { buildRaceBotProfiles, type AiDifficulty, type RaceBotPaceProfile } from '../../utils/vehiclePhysics'
 import { buildVehicleLightsRig, updateVehicleLightsMaterials } from '../../utils/carLights'
 import { NitroTailFlames } from '../NitroEffects'
 import { VehicleLights } from '../VehicleLights'
 import { disposeCarDamageRig, prepareDamageableCar } from '../../utils/carDamage'
-import { RACE_TOTAL_LAPS, WORLD_UP } from './sceneConstants'
+import { RACE_COUNTDOWN_TOTAL_SEC, RACE_TOTAL_LAPS, WORLD_UP } from './sceneConstants'
 import { SeatedDriver } from './SeatedDriver'
-import { getGridProgressSlots, shuffleArray, wrappedProgressOffset } from './trackMath'
+import { getGridProgressSlots, lateralOffsetAt, progressToCurveT, shuffleArray, wrappedProgressOffset } from './trackMath'
 import { getVehicleGeometryHulls } from './vehicleHulls'
 import { holdWheelsToRoad, sampleVehicleGroundSurface } from './groundSampling'
 import { triggerWorldImpactDamage } from './impactDamage'
 
 /** On phones, other cars are drawn up to this distance (metres) */
-const PHONE_CAR_RANGE_M = 260
+export const PHONE_CAR_RANGE_M = 260
 
 export interface TrafficRuntimeState {
   id: string
@@ -48,7 +49,7 @@ export interface TrafficRuntimeState {
   oncoming?: boolean
 }
 
-interface TrafficCarSpec {
+export interface TrafficCarSpec {
   id: string
   vehicleId: VehicleId
   name: string
@@ -74,9 +75,15 @@ interface TrafficCarProps extends TrafficCarSpec {
   userPausedRef: React.RefObject<boolean>
   wreckSlowMoRef: React.RefObject<boolean>
   playerProgressRef: React.RefObject<number>
+  /** In a race with friends: this device drives the car and sends its position to the others */
+  shared?: {
+    /** Where another device left off driving it */
+    resume?: CarState
+    finishTimeSec?: number
+  }
 }
 
-function TrafficCar({
+export function TrafficCar({
   id,
   vehicleId,
   name,
@@ -99,7 +106,9 @@ function TrafficCar({
   userPausedRef,
   wreckSlowMoRef,
   playerProgressRef,
+  shared,
 }: TrafficCarProps) {
+  const resume = shared?.resume
   const { rapier, world } = useRapier()
   const { scene } = useGLTF(url)
   const vehicleConfig = useMemo(
@@ -109,22 +118,26 @@ function TrafficCar({
   const rbRef = useRef<RapierRigidBody>(null)
   const visualGroupRef = useRef<Object3D>(null)
   const tiltGroupRef = useRef<Object3D>(null)
-  const progressRef = useRef(initialProgress)
-  const cumulativeProgressRef = useRef(
-    direction === 1 ? wrappedProgressOffset(initialProgress, startLineT) : 0,
+  const progressRef = useRef(
+    resume && trackCurveRef.current
+      ? progressToCurveT(resume.progress, startLineT, trackCurveRef.current.closed)
+      : initialProgress,
   )
-  const lapRef = useRef(1)
-  const finishedRef = useRef(false)
-  const finishTimeRef = useRef<number | null>(null)
-  const raceClockRef = useRef(0)
+  const cumulativeProgressRef = useRef(
+    resume?.progress ?? (direction === 1 ? wrappedProgressOffset(initialProgress, startLineT) : 0),
+  )
+  const lapRef = useRef(resume?.lap ?? 1)
+  const finishedRef = useRef(shared?.finishTimeSec !== undefined)
+  const finishTimeRef = useRef<number | null>(shared?.finishTimeSec ?? null)
+  const raceClockRef = useRef(resume ? Math.max(0, raceSeconds() - RACE_COUNTDOWN_TOTAL_SEC) : 0)
   const wheelSpinRef = useRef(0)
   const steerRef = useRef(0)
-  const currentSpeedRef = useRef(0)
-  const smoothYawRef = useRef<number | null>(null)
+  const currentSpeedRef = useRef(resume?.speed ?? 0)
+  const smoothYawRef = useRef<number | null>(resume?.yaw ?? null)
   const rampPitchRef = useRef(0)
   const rollRef = useRef(0)
   const pitchRef = useRef(0)
-  const botYRef = useRef(0.1)
+  const botYRef = useRef(resume?.y ?? 0.1)
   const botVyRef = useRef(0)
   const bumpWobbleRef = useRef(0)
   const hitLateralOffsetRef = useRef(0)
@@ -132,7 +145,11 @@ function TrafficCar({
   const hitYawOffsetRef = useRef(0)
   const hitSpeedBoostRef = useRef(0)
   const lastBotHitAtRef = useRef(-10)
-  const aiLaneOffsetRef = useRef(lateralOffset)
+  const aiLaneOffsetRef = useRef(
+    resume && trackCurveRef.current
+      ? lateralOffsetAt(trackCurveRef.current, progressRef.current, resume.x, resume.z)
+      : lateralOffset,
+  )
   const desiredLaneRef = useRef(lateralOffset)
   const aiNitroTimerRef = useRef(0)
   const aiNitroCooldownRef = useRef(2.8 + slotIndex * 1.4)
@@ -218,6 +235,12 @@ function TrafficCar({
   }, [botDamageRig])
 
   const initPose = useMemo(() => {
+    if (resume) {
+      return {
+        position: [resume.x, resume.y + groundOffsetY, resume.z] as [number, number, number],
+        rotation: [0, resume.yaw, 0] as [number, number, number],
+      }
+    }
     const curve = trackCurveRef.current
     if (!curve) {
       return {
@@ -234,7 +257,7 @@ function TrafficCar({
       position: [p.x, p.y + groundOffsetY, p.z] as [number, number, number],
       rotation: [0, yaw, 0] as [number, number, number],
     }
-  }, [trackCurveRef, initialProgress, lateralOffset, direction, groundOffsetY])
+  }, [resume, trackCurveRef, initialProgress, lateralOffset, direction, groundOffsetY])
 
   useFrame((state, rawDelta) => {
     const rb = rbRef.current
@@ -305,6 +328,19 @@ function TrafficCar({
         botBrakeRef.current = true
         updateVehicleLightsMaterials(botLightsRig, { braking: true, reversing: false })
       }
+      if (shared) {
+        reportCar(id, {
+          x: scratchPos.x,
+          y: supportY,
+          z: scratchPos.z,
+          yaw: gridYaw,
+          speed: 0,
+          steer: 0,
+          progress: cumulativeProgressRef.current,
+          lap: 1,
+          nitro: false,
+        })
+      }
       trafficStatesRef.current[slotIndex] = {
         id,
         name,
@@ -367,7 +403,10 @@ function TrafficCar({
     let aiNitroBonus = 0
     let aiNitroActiveNow = false
     if (isRaceBot && raceProfile && !finishedRef.current && !paused) {
-      const gap = cumulativeProgressRef.current - playerProgressRef.current
+      const rivalProgress = shared
+        ? leadingProgress(playerProgressRef.current)
+        : playerProgressRef.current
+      const gap = cumulativeProgressRef.current - rivalProgress
 
       // Never hand out easy victories when AI holds the lead; apply firm chase pressure behind player
       if (gap > 0.24) {
@@ -514,13 +553,20 @@ function TrafficCar({
 
     progressRef.current = nextT
 
+    const finish = () => {
+      finishedRef.current = true
+      // With friends everyone is timed by the server's clock
+      finishTimeRef.current = shared
+        ? raceSeconds() - RACE_COUNTDOWN_TOTAL_SEC
+        : raceClockRef.current
+      if (shared) reportFinish(id, finishTimeRef.current)
+    }
     if (direction === 1) {
       if (!curve.closed) {
         cumulativeProgressRef.current = (nextT - startLineT) / Math.max(0.1, 0.985 - startLineT)
         lapRef.current = 1
         if (isRaceBot && !finishedRef.current && nextT >= 0.985) {
-          finishedRef.current = true
-          finishTimeRef.current = raceClockRef.current
+          finish()
         }
       } else {
         cumulativeProgressRef.current += wrappedProgressOffset(nextT, prevT)
@@ -529,8 +575,7 @@ function TrafficCar({
           Math.max(1, Math.floor(Math.max(0, cumulativeProgressRef.current)) + 1),
         )
         if (isRaceBot && !finishedRef.current && cumulativeProgressRef.current >= RACE_TOTAL_LAPS) {
-          finishedRef.current = true
-          finishTimeRef.current = raceClockRef.current
+          finish()
         }
       }
     }
@@ -710,6 +755,20 @@ function TrafficCar({
     if (wheels.rr) wheels.rr.rotation.x = wheelSpinRef.current
     holdWheelsToRoad(wheels, rollRef.current, pitchRef.current)
     if (wheels.steeringWheel) wheels.steeringWheel.rotation.z = -steerRef.current * 2.2
+
+    if (shared) {
+      reportCar(id, {
+        x: scratchPos.x,
+        y: botYRef.current,
+        z: scratchPos.z,
+        yaw: botYaw,
+        speed: currentSpeedRef.current,
+        steer: steerRef.current,
+        progress: cumulativeProgressRef.current,
+        lap: lapRef.current,
+        nitro: aiNitroActiveNow,
+      })
+    }
 
     const existing = trafficStatesRef.current[slotIndex]
     trafficStatesRef.current[slotIndex] = {
