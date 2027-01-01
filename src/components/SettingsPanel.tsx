@@ -159,6 +159,16 @@ export function SettingsPanel({
         />
 
         <h3>Controls</h3>
+        <Choice
+          label="Driving help"
+          value={settings.driveHelp}
+          options={[
+            { id: 'easy', name: 'Easy', hint: 'Follows the road' },
+            { id: 'medium', name: 'Medium', hint: 'Helps in bends' },
+            { id: 'off', name: 'Off', hint: 'All up to you' },
+          ]}
+          onPick={(driveHelp) => onChange({ driveHelp })}
+        />
         {isTouch ? (
           <>
             <Choice

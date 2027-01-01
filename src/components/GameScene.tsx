@@ -50,6 +50,15 @@ import {
   steeringStrength,
   stepSteering,
 } from '../utils/carHandling'
+import {
+  awayFromRail,
+  blendYawRate,
+  computeDriveHelp,
+  measureRoad,
+  slideAlongRail,
+  type DriveHelpLevel,
+  type RoadShape,
+} from '../utils/driveHelp'
 import { buildVehicleLightsRig, updateVehicleLightsMaterials } from '../utils/carLights'
 import { racingAudio } from '../utils/racingAudio'
 import { TrackBoostPads, type BoostPadConfig } from './BoostPad'
@@ -105,6 +114,7 @@ interface HeroDriveVehicleProps {
   friendsRace: FriendsRace | null
   started: boolean
   paused?: boolean
+  driveHelp: DriveHelpLevel
   raceSessionId: number
   cameraMode: DrivingCameraMode
   onCycleCamera: () => void
@@ -138,6 +148,7 @@ function HeroDriveVehicle({
   friendsRace,
   started,
   paused = false,
+  driveHelp,
   raceSessionId,
   cameraMode,
   onCycleCamera,
@@ -342,6 +353,7 @@ function HeroDriveVehicle({
     bestFinishPos: 1,
   })
   const curveSamplesRef = useRef<Vector3[] | null>(null)
+  const roadShapeRef = useRef<RoadShape | null>(null)
   const finishReportedRef = useRef(false)
 
   // Reusable scratch vectors to avoid per-frame allocations
@@ -1043,15 +1055,18 @@ function HeroDriveVehicle({
       const leftX = Math.cos(headingRef.current)
       const leftZ = -Math.sin(headingRef.current)
 
-      // Smooth barrier/wall glancing deflection if holding gas while front bumper is pinched
       const rbActualSpeed = Math.hypot(vx, vz)
+      const wanted = velXZRef.current
+      // What the physics took away since the last frame points away from whatever the car hit
+      const pushX = vx - wanted.x
+      const pushZ = vz - wanted.z
+      const push = Math.hypot(pushX, pushZ)
       if (
         !preserve &&
         !isLocked &&
-        !handbrake &&
-        throttle > 0 &&
-        lastCmdSpeedRef.current > 2.5 &&
-        rbActualSpeed < lastCmdSpeedRef.current * 0.68
+        lastCmdSpeedRef.current > 0.08 &&
+        push > 0.03 &&
+        rbActualSpeed < lastCmdSpeedRef.current * 0.998
       ) {
         const curPosNow = rb.translation()
         const barrierOnly = (col: {
@@ -1072,9 +1087,36 @@ function HeroDriveVehicle({
             barrierOnly,
           )
 
-        const hitFL = probeWall(curPosNow.x + leftX * 0.72, curPosNow.z + leftZ * 0.72, fwdX, fwdZ, 2.75)
-        const hitFR = probeWall(curPosNow.x - leftX * 0.72, curPosNow.z - leftZ * 0.72, fwdX, fwdZ, 2.75)
-        if (hitFL || hitFR) {
+        let touchesRail = false
+        for (let i = 0; i < rb.numColliders() && !touchesRail; i++) {
+          const mine = rb.collider(i)
+          world.contactPairsWith(mine, (other) => {
+            if (touchesRail || !barrierOnly(other)) return
+            world.contactPair(mine, other, (manifold) => {
+              if (manifold.numContacts() > 0) touchesRail = true
+            })
+          })
+        }
+        const n =
+          touchesRail && roadShapeRef.current
+            ? awayFromRail(
+                roadShapeRef.current,
+                { curveT: tracker.lastCurveT, x: curPosNow.x, z: curPosNow.z },
+                track.roadWidthM,
+              )
+            : null
+        const slide = n ? slideAlongRail(wanted, n, headingRef.current, throttle > 0, dt) : null
+        const pinned = throttle > 0 && !handbrake && rbActualSpeed < lastCmdSpeedRef.current * 0.68
+        // Nose first into a rail: turn toward whichever side has more room
+        const hitFL =
+          !slide && pinned && probeWall(curPosNow.x + leftX * 0.72, curPosNow.z + leftZ * 0.72, fwdX, fwdZ, 2.75)
+        const hitFR =
+          !slide && pinned && probeWall(curPosNow.x - leftX * 0.72, curPosNow.z - leftZ * 0.72, fwdX, fwdZ, 2.75)
+        if (slide) {
+          headingRef.current = slide.yaw
+          vx = slide.vx
+          vz = slide.vz
+        } else if (hitFL || hitFR) {
           const leftDist = hitFL ? hitFL.timeOfImpact : 3.2
           const rightDist = hitFR ? hitFR.timeOfImpact : 3.2
           const clearSign = leftDist >= rightDist ? 1 : -1
@@ -1124,13 +1166,37 @@ function HeroDriveVehicle({
       const maxReverse = dynamics.maxReverseMs
       let accelInput = 0
 
+      if (!curveSamplesRef.current) {
+        curveSamplesRef.current = trackCurve.getSpacedPoints(TRACK_PROGRESS_SEGMENTS)
+      }
+      roadShapeRef.current ??= measureRoad(curveSamplesRef.current, trackCurve.closed)
+      // Not while drifting: a slide is the player's own way round the bend
+      const help =
+        airborneNow || handbrake || isLocked || throttle < 0
+          ? null
+          : computeDriveHelp(
+              driveHelp,
+              roadShapeRef.current,
+              {
+                curveT: tracker.lastCurveT,
+                x: poseRef.current.x,
+                z: poseRef.current.z,
+                yaw: headingRef.current,
+                speed: forwardSpeed,
+              },
+              track.roadWidthM,
+            )
+      const slowForBend = help !== null && forwardSpeed > help.maxSpeed
+
       if (airborneNow) {
         // Minimal aerodynamic drag during brief stunt air time
         const airAero = 0.00045 * forwardSpeed * Math.abs(forwardSpeed)
         forwardSpeed -= Math.sign(forwardSpeed) * airAero * dt
       } else {
         const speedAbs = Math.abs(forwardSpeed)
-        if (throttle > 0) {
+        if (slowForBend) {
+          forwardSpeed = Math.max(help.maxSpeed, forwardSpeed - help.braking * dt)
+        } else if (throttle > 0) {
           if (forwardSpeed <= activeMaxForward) {
             const speedRatio = Math.max(0, forwardSpeed) / Math.max(1, maxForward)
             // Progressive clutch launch off the line -> peak mid-gear pull -> high-gear aero taper
@@ -1194,10 +1260,10 @@ function HeroDriveVehicle({
       const brakeTurnBonus = accelInput < 0 && !handbrake ? 1.15 : 1.0
       const driftTurnBoost = 1 + driftBlend * dynamics.driftTurnFactor + (handbrake ? 0.16 : 0)
       const steerSign = forwardSpeed >= -0.5 ? 1 : -1
-      const yawRate = airborneNow
+      const ownYawRate = airborneNow
         ? steerInput * 0.22
         : steerRatio * grippedYawRate(dynamics, forwardSpeed) * driftTurnBoost * brakeTurnBonus * steerSign
-      headingRef.current += yawRate * dt
+      headingRef.current += (help ? blendYawRate(ownYawRate, help.yawRate) : ownYawRate) * dt
 
       const newFwdX = Math.sin(headingRef.current)
       const newFwdZ = Math.cos(headingRef.current)
@@ -1458,9 +1524,6 @@ function HeroDriveVehicle({
         tracker.distanceMeters += frameSpeed * dt
       }
 
-      if (!curveSamplesRef.current) {
-        curveSamplesRef.current = trackCurve.getSpacedPoints(TRACK_PROGRESS_SEGMENTS)
-      }
       const curCurveT = projectTrackProgress(curveSamplesRef.current, scratchPos.x, scratchPos.z)
       let dCurveT = curCurveT - tracker.lastCurveT
       if (!track.isPointToPoint) {
@@ -2495,6 +2558,7 @@ export interface GameSceneProps {
   shadowMapSize?: number
   /** Pace of the rival cars in Race mode */
   difficulty?: AiDifficulty
+  driveHelp?: DriveHelpLevel
 }
 
 export const GameScene = memo(function GameScene({
@@ -2514,6 +2578,7 @@ export const GameScene = memo(function GameScene({
   onModeHudChange,
   shadowMapSize = 2048,
   difficulty = 'normal',
+  driveHelp = 'off',
 }: GameSceneProps) {
   const track = TRACK_BY_ID[trackId] ?? TRACK_BY_ID[DEFAULT_TRACK_ID]
   const trackCurveRef = useRef<CatmullRomCurve3 | null>(null)
@@ -2778,6 +2843,7 @@ export const GameScene = memo(function GameScene({
         friendsRace={friendsRace}
         started={started}
         paused={paused}
+        driveHelp={driveHelp}
         raceSessionId={raceSessionId}
         cameraMode={cameraMode}
         onCycleCamera={onCycleCamera}
