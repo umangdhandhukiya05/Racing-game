@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react'
+import { HUD_FPS } from '../utils/device'
+import { startFrameLoop } from '../utils/frameLoop'
 import { liveHudTelemetry } from '../utils/hudTelemetry'
 
 const MAX_RPM = 8
@@ -10,17 +12,16 @@ export function TouchSpeedometer() {
   const revRef = useRef<SVGPathElement>(null)
 
   useEffect(() => {
-    let rafId = 0
     const tick = () => {
       const { speedKmh, gear, rpm } = liveHudTelemetry.player
-      if (speedRef.current) speedRef.current.textContent = String(speedKmh)
-      if (gearRef.current) gearRef.current.textContent = gear
+      // Writing text makes the browser repaint even when it says the same as before
+      const speed = String(speedKmh)
+      if (speedRef.current && speedRef.current.textContent !== speed) speedRef.current.textContent = speed
+      if (gearRef.current && gearRef.current.textContent !== gear) gearRef.current.textContent = gear
       const revs = Math.max(0, Math.min(1, rpm / MAX_RPM))
       revRef.current?.setAttribute('stroke-dasharray', `${(revs * 100).toFixed(1)} 100`)
-      rafId = window.requestAnimationFrame(tick)
     }
-    rafId = window.requestAnimationFrame(tick)
-    return () => window.cancelAnimationFrame(rafId)
+    return startFrameLoop(HUD_FPS, tick)
   }, [])
 
   return (

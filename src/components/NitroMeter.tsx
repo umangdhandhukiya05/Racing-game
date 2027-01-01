@@ -1,9 +1,11 @@
 import { useEffect, useRef } from 'react'
+import { HUD_FPS } from '../utils/device'
+import { startFrameLoop } from '../utils/frameLoop'
 import { liveHudTelemetry } from '../utils/hudTelemetry'
 
 /**
- * Real-time motorsport N2O fuel bar updated cleanly via requestAnimationFrame
- * so bar animation, active shimmer, cooldown, and empty alert run at 60 FPS
+ * Real-time motorsport N2O fuel bar updated outside React
+ * so bar animation, active shimmer, cooldown, and empty alert stay smooth
  * with zero React re-renders.
  */
 export function NitroMeter({ title = 'N2O // NITRO' }: { title?: string }) {
@@ -16,7 +18,6 @@ export function NitroMeter({ title = 'N2O // NITRO' }: { title?: string }) {
   const lastStatusRef = useRef('')
 
   useEffect(() => {
-    let rafId = 0
     let lastTime = performance.now()
 
     const tick = (now: number) => {
@@ -61,12 +62,9 @@ export function NitroMeter({ title = 'N2O // NITRO' }: { title?: string }) {
         rootRef.current.classList.toggle('nitro-meter--cooldown', !n.active && n.cooldown)
         rootRef.current.classList.toggle('nitro-meter--surge', n.gainFlash > 0.08)
       }
-
-      rafId = window.requestAnimationFrame(tick)
     }
 
-    rafId = window.requestAnimationFrame(tick)
-    return () => window.cancelAnimationFrame(rafId)
+    return startFrameLoop(HUD_FPS, tick)
   }, [])
 
   return (
@@ -99,7 +97,6 @@ export function NitroSpeedOverlay() {
   const opacitySmoothRef = useRef(0)
 
   useEffect(() => {
-    let rafId = 0
     let lastTime = performance.now()
 
     const tick = (now: number) => {
@@ -120,12 +117,9 @@ export function NitroSpeedOverlay() {
         const spin = ((now * 0.018) % 360).toFixed(2)
         streaksRef.current.style.transform = `scale(${pulse.toFixed(4)}) rotate(${spin}deg)`
       }
-
-      rafId = window.requestAnimationFrame(tick)
     }
 
-    rafId = window.requestAnimationFrame(tick)
-    return () => window.cancelAnimationFrame(rafId)
+    return startFrameLoop(HUD_FPS, tick)
   }, [])
 
   return (

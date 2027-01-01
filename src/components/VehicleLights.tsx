@@ -8,6 +8,7 @@ import {
   SpriteMaterial,
 } from 'three'
 import type { VehicleLightAnchors } from '../utils/carLights'
+import { IS_PHONE } from '../utils/device'
 
 function createTailGlowTexture(): CanvasTexture {
   const size = 128
@@ -120,14 +121,15 @@ export function VehicleLights({
         renderOrder={6}
       />
 
-      <pointLight
+      {/* Every light adds work to every pixel, so phones show only the glowing lamps */}
+      {!IS_PHONE && <pointLight
         ref={brakeLightRef}
         position={[0, anchors.tailY, anchors.tailZ - 0.45]}
         color="#ef4444"
         distance={5.2}
         decay={2}
         intensity={0}
-      />
+      />}
     </group>
   )
 }

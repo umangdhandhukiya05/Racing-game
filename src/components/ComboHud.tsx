@@ -1,8 +1,10 @@
 import { useEffect, useRef } from 'react'
+import { HUD_FPS } from '../utils/device'
+import { startFrameLoop } from '../utils/frameLoop'
 import { liveHudTelemetry } from '../utils/hudTelemetry'
 
 /**
- * Live 60fps combo multiplier, active action callout, drift accumulation counter,
+ * Live combo multiplier, active action callout, drift accumulation counter,
  * and decaying chain fuse bar synchronized via `liveHudTelemetry.combo`.
  */
 export function ComboHud() {
@@ -12,8 +14,6 @@ export function ComboHud() {
   const fuseRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    let rafId = 0
-
     const tick = () => {
       const c = liveHudTelemetry.combo
       const visible = c.multiplier > 1 || c.timerRatio > 0.01 || c.activeDriftPts >= 20
@@ -35,12 +35,9 @@ export function ComboHud() {
       if (fuseRef.current) {
         fuseRef.current.style.transform = `scaleX(${Math.max(0, Math.min(1, c.timerRatio)).toFixed(3)})`
       }
-
-      rafId = window.requestAnimationFrame(tick)
     }
 
-    rafId = window.requestAnimationFrame(tick)
-    return () => window.cancelAnimationFrame(rafId)
+    return startFrameLoop(HUD_FPS, tick)
   }, [])
 
   return (

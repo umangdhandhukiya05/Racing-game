@@ -1,3 +1,5 @@
+import { deviceAsset } from '../utils/device'
+
 export type DriverPosture = 'car' | 'pickup'
 
 export type VehicleId =
@@ -39,7 +41,7 @@ export const VEHICLES: VehicleConfig[] = [
     id: 'stock-pickup-racer',
     name: 'Stock Pickup Racer',
     category: 'Truck Series',
-    modelUrl: '/assets/models/cars/stock-pickup-racer.glb',
+    modelUrl: deviceAsset('/assets/models/cars/stock-pickup-racer.glb'),
     paintMaterial: 'Race_Red',
     accentMaterial: 'Race_White',
     locked: false,
@@ -62,7 +64,7 @@ export const VEHICLES: VehicleConfig[] = [
     id: 'rallycross-car',
     name: 'Rallycross Car',
     category: 'Rally Spec',
-    modelUrl: '/assets/models/cars/rallycross-car.glb',
+    modelUrl: deviceAsset('/assets/models/cars/rallycross-car.glb'),
     paintMaterial: 'Race_Lime',
     accentMaterial: 'Paint_Cream',
     locked: false,
@@ -85,7 +87,7 @@ export const VEHICLES: VehicleConfig[] = [
     id: 'race-pace-car',
     name: 'Race Pace Car',
     category: 'Track Pace',
-    modelUrl: '/assets/models/cars/race-pace-car.glb',
+    modelUrl: deviceAsset('/assets/models/cars/race-pace-car.glb'),
     paintMaterial: 'Race_Silver',
     accentMaterial: 'Race_Orange',
     locked: false,
@@ -108,7 +110,7 @@ export const VEHICLES: VehicleConfig[] = [
     id: 'touring-race-sedan',
     name: 'Touring Race Sedan',
     category: 'Touring GT',
-    modelUrl: '/assets/models/cars/touring-race-sedan.glb',
+    modelUrl: deviceAsset('/assets/models/cars/touring-race-sedan.glb'),
     paintMaterial: 'Race_White',
     accentMaterial: 'Race_Red',
     locked: false,
@@ -131,7 +133,7 @@ export const VEHICLES: VehicleConfig[] = [
     id: 'drift-missile',
     name: 'Drift Missile',
     category: 'Street Drift',
-    modelUrl: '/assets/models/cars/drift-missile.glb',
+    modelUrl: deviceAsset('/assets/models/cars/drift-missile.glb'),
     paintMaterial: 'Paint_Faded_Red',
     locked: true,
     price: 15000,
@@ -153,7 +155,7 @@ export const VEHICLES: VehicleConfig[] = [
     id: 'pro-drift-coupe',
     name: 'Pro Drift Coupe',
     category: 'Drift Spec',
-    modelUrl: '/assets/models/cars/pro-drift-coupe.glb',
+    modelUrl: deviceAsset('/assets/models/cars/pro-drift-coupe.glb'),
     paintMaterial: 'Paint_Drift_Red',
     locked: true,
     price: 35000,
@@ -175,7 +177,7 @@ export const VEHICLES: VehicleConfig[] = [
     id: 'oval-stock-car',
     name: 'Oval Stock Car',
     category: 'Stock Racer',
-    modelUrl: '/assets/models/cars/oval-stock-car.glb',
+    modelUrl: deviceAsset('/assets/models/cars/oval-stock-car.glb'),
     paintMaterial: 'Race_Orange',
     accentMaterial: 'Race_White',
     locked: true,

@@ -487,7 +487,7 @@
 /* ---------- Narrow phones and tablets ---------- */
 
 /* No room beside the stats bar: pause and reset drop below the combo badge */
-@media (max-width: 800px) {
+@media (max-width: 800px), (max-height: 560px) {
   .touch-reset,
   .drive-hud--touch .drive-hud__menu-btn {
     top: calc(var(--edge-top) + 58 * var(--u));
@@ -501,6 +501,13 @@
     right: calc(var(--edge-right) + 44px);
   }
 
+  /* The stats bar has to fit between the minimap and the badge; the % says enough */
+  .drive-hud--touch .drive-hud__damage-bar {
+    display: none;
+  }
+}
+
+@media (max-width: 800px) {
   .drive-hud--touch .drive-hud__stat-pill {
     gap: calc(4 * var(--u));
     padding: 0 calc(5 * var(--u));
@@ -509,11 +516,6 @@
   .drive-hud--touch .drive-hud__stat-label {
     font-size: calc(8.5 * var(--u));
     letter-spacing: 0;
-  }
-
-  /* The stats bar has to fit between the minimap and the badge; the % says enough */
-  .drive-hud--touch .drive-hud__damage-bar {
-    display: none;
   }
 }
 

@@ -15,7 +15,9 @@ import { ComboHud } from './components/ComboHud'
 import { GameScene, type DrivingCameraMode } from './components/GameScene'
 import { GarageShowroom } from './components/GarageShowroom'
 import { CurrencyCoinIcon, SoundIcon } from './components/HudIcons'
+import { FriendsPage } from './components/FriendsPage'
 import { InstallGuide } from './components/InstallGuide'
+import { FrameLimiter } from './components/scene/FrameLimiter'
 import { InventoryPage } from './components/InventoryPage'
 import { MinimapRadar } from './components/MinimapRadar'
 import { NitroMeter, NitroSpeedOverlay } from './components/NitroMeter'
@@ -54,6 +56,16 @@ import {
   isFullscreen,
   onFullscreenChange,
 } from './utils/fullscreen'
+import {
+  closeFriendsRace,
+  hasSavedSeat,
+  leaveRoom,
+  loadPlayerName,
+  reportLoaded,
+  sendProfile,
+  useFriends,
+} from './net/friends'
+import { IS_PHONE } from './utils/device'
 import { installGuideSeen, markInstallGuideSeen } from './utils/installGuide'
 import { loadAutoGas, saveAutoGas } from './utils/driveControls'
 import { racingAudio } from './utils/racingAudio'
@@ -128,7 +140,16 @@ function formatOrdinal(pos: number): string {
   return `${pos}TH PLACE`
 }
 
+/** From an invite link, such as ?room=ABCD */
+const INVITE_CODE = (new URLSearchParams(window.location.search).get('room') ?? '')
+  .toUpperCase()
+  .replace(/[^A-Z]/g, '')
+  .slice(0, 4)
+
 export function App() {
+  const friends = useFriends()
+  const friendsRace = friends.race
+  const [inFriends, setInFriends] = useState(() => INVITE_CODE !== '' || hasSavedSeat())
   const [isSceneReady, setIsSceneReady] = useState(false)
   const [loaderDone, setLoaderDone] = useState(false)
   const [loaderKey, setLoaderKey] = useState(0)
@@ -345,7 +366,16 @@ export function App() {
     setIsPaused(false)
     bankSessionProgress(modeHud, raceSessionId)
     setStarted(false)
-  }, [bankSessionProgress, modeHud, raceSessionId])
+    if (friendsRace) {
+      // Finished: back to the room for another race. Quitting halfway means leaving the room.
+      if (modeHud.raceFinished) {
+        closeFriendsRace()
+      } else {
+        leaveRoom()
+        setInFriends(false)
+      }
+    }
+  }, [bankSessionProgress, modeHud, raceSessionId, friendsRace])
 
   const handleOpenInventory = useCallback(() => {
     racingAudio.playUiClick()
@@ -432,6 +462,42 @@ export function App() {
     setStarted(true)
   }, [startFullscreen])
 
+  // The host started a race: everyone in the room goes to the track
+  const friendsSeq = friendsRace?.seq
+  const friendsTrackId = friendsRace?.trackId
+  useEffect(() => {
+    if (friendsSeq === undefined || !friendsTrackId) return
+    setInFriends(true)
+    setInInventory(false)
+    setSettingsOpen(false)
+    setSelectedMode('race')
+    handleLaunchRace(friendsTrackId)
+  }, [friendsSeq, friendsTrackId, handleLaunchRace])
+
+  // The room is gone, so the race is over too
+  const launchedFriendsRef = useRef(false)
+  useEffect(() => {
+    if (friendsSeq !== undefined) {
+      launchedFriendsRef.current = true
+    } else if (launchedFriendsRef.current) {
+      launchedFriendsRef.current = false
+      setIsPaused(false)
+      setStarted(false)
+    }
+  }, [friendsSeq])
+
+  useEffect(() => {
+    if (friendsSeq !== undefined && started && loaderDone) reportLoaded()
+  }, [friendsSeq, started, loaderDone])
+
+  const inRoom = friends.room !== null
+  const myPaintHex = progression.vehicleColors?.[equippedVehicleId] ?? null
+  useEffect(() => {
+    if (inRoom) {
+      sendProfile({ name: loadPlayerName(), vehicleId: equippedVehicleId, paintHex: myPaintHex })
+    }
+  }, [inRoom, equippedVehicleId, myPaintHex])
+
   const handleStartGame = useCallback(() => {
     if (selectedMode === 'race') {
       racingAudio.playUiClick()
@@ -494,8 +560,10 @@ export function App() {
 
   // Auto-pause when the window loses focus or the tab is hidden mid-run
   const runOver = modeHud.carWrecked || (selectedMode === 'race' && modeHud.raceFinished)
+  const withFriends = friendsRace !== null
   useEffect(() => {
-    if (!started || runOver) return
+    // A race with friends goes on without you, so there is nothing to pause
+    if (!started || runOver || withFriends) return
     const pauseRun = () => {
       setIsPaused(true)
       // Hidden tabs stop rendering frames, so silence the engine here instead of in the game loop
@@ -510,7 +578,7 @@ export function App() {
       window.removeEventListener('blur', pauseRun)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [started, runOver])
+  }, [started, runOver, withFriends])
 
   // Esc or the phone's back gesture drops out of full screen: pause rather than drive on
   useEffect(() => {
@@ -528,7 +596,14 @@ export function App() {
     if (needsRotate && raceUnderway && !runOver) setIsPaused(true)
   }, [needsRotate, raceUnderway, runOver])
 
-  const gamePaused = isPaused || !loaderDone || needsRotate
+  // With friends the menu opens over a race that keeps going
+  const gamePaused = friendsRace
+    ? !loaderDone || !friends.raceGo
+    : isPaused || !loaderDone || needsRotate
+
+  // Drawing fewer frames is what keeps a phone cool. Nothing moves while paused, so that needs few.
+  const isStill = started && loaderDone && gamePaused
+  const phoneFps = isStill ? 10 : started ? Number(settings.frameRate) : 30
 
   // The minimap draws on a canvas, so it needs its real size: the same unit as the touch CSS
   const touchUnit = Math.max(0.86, Math.min(1.4, Math.min(window.innerWidth, window.innerHeight) / 390))
@@ -575,7 +650,30 @@ export function App() {
         onComplete={handleLoaderComplete}
       />
 
-      {loaderDone && !inInventory && !inTrackSelect && !started && (
+      {friendsRace && started && !friends.raceGo && (
+        <div className="friends-wait" role="status">
+          <strong>WAITING FOR FRIENDS</strong>
+          <span>
+            {friendsRace.entries
+              .filter((e) => !e.isBot && !friends.room?.loadedIds.includes(e.id))
+              .map((e) => e.name)
+              .join(', ') || 'Starting…'}
+          </span>
+        </div>
+      )}
+
+      {loaderDone && !inInventory && inFriends && !started && (
+        <FriendsPage
+          vehicleId={equippedVehicleId}
+          paintHex={myPaintHex}
+          difficulty={settings.difficulty}
+          initialCode={INVITE_CODE}
+          onOpenInventory={handleOpenInventory}
+          onBack={() => setInFriends(false)}
+        />
+      )}
+
+      {loaderDone && !inInventory && !inTrackSelect && !inFriends && !started && (
         <MainMenu
           selectedMode={selectedMode}
           onSelectMode={setSelectedMode}
@@ -590,6 +688,10 @@ export function App() {
           cinematicLabel={cinematicLabel}
           onOpenInventory={handleOpenInventory}
           onOpenSettings={openSettings}
+          onOpenFriends={() => {
+            racingAudio.playUiClick()
+            setInFriends(true)
+          }}
           onStart={selectedMode === 'race' ? handleStartGame : () => startOrExplain(handleStartGame)}
         />
       )}
@@ -841,7 +943,7 @@ export function App() {
               </div>
               <div className="drive-hud__center-banner">{modeHud.countdown}</div>
               <div className="drive-hud__countdown-sub">
-                STARTING GRID // 5 RACERS — CINEMATIC VIEW
+                STARTING GRID // {modeHud.totalRacers} RACERS — CINEMATIC VIEW
               </div>
             </div>
           )}
@@ -948,20 +1050,22 @@ export function App() {
                   <button
                     type="button"
                     className="drive-hud__results-btn drive-hud__results-btn--primary"
-                    onClick={handleRestartRace}
+                    onClick={friendsRace ? handleReturnToLobby : handleRestartRace}
                   >
-                    RACE AGAIN
+                    {friendsRace ? 'BACK TO ROOM' : 'RACE AGAIN'}
                   </button>
-                  <button
-                    type="button"
-                    className="drive-hud__results-btn"
-                    onClick={() => {
-                      racingAudio.playUiClick()
-                      handleReturnToLobby()
-                    }}
-                  >
-                    BACK TO LOBBY
-                  </button>
+                  {!friendsRace && (
+                    <button
+                      type="button"
+                      className="drive-hud__results-btn"
+                      onClick={() => {
+                        racingAudio.playUiClick()
+                        handleReturnToLobby()
+                      }}
+                    >
+                      BACK TO LOBBY
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -974,7 +1078,8 @@ export function App() {
                   {MODE_LABELS[selectedMode]} • {activeTrack.shortName}
                   {selectedMode === 'race' && ` • ${settings.difficulty[0].toUpperCase()}${settings.difficulty.slice(1)}`}
                 </div>
-                <h2 className="drive-hud__results-title">PAUSED</h2>
+                <h2 className="drive-hud__results-title">{friendsRace ? 'MENU' : 'PAUSED'}</h2>
+                {friendsRace && <p className="pause-note">The race is still running.</p>}
                 {isTouch && (
                   <div className="pause-row">
                     <PauseButton
@@ -1011,9 +1116,11 @@ export function App() {
                   >
                     Resume
                   </PauseButton>
-                  <PauseButton icon={<RestartIcon />} onClick={handleRestartRace}>
-                    Restart
-                  </PauseButton>
+                  {!friendsRace && (
+                    <PauseButton icon={<RestartIcon />} onClick={handleRestartRace}>
+                      Restart
+                    </PauseButton>
+                  )}
                   <PauseButton icon={<SettingsIcon />} onClick={openSettings}>
                     Settings
                   </PauseButton>
@@ -1024,7 +1131,7 @@ export function App() {
                       handleReturnToLobby()
                     }}
                   >
-                    Quit game
+                    {friendsRace ? 'Leave race' : 'Quit game'}
                   </PauseButton>
                 </div>
               </div>
@@ -1075,13 +1182,13 @@ export function App() {
             </div>
           )}
 
-          {isTouch && !gamePaused && !runOver && (
+          {isTouch && !gamePaused && !isPaused && !runOver && (
             <TouchControls onGrid={modeHud.countdown > 0} autoGas={autoGas} />
           )}
 
           {!tutorialDone && !runOver && (
             <Tutorial
-              active={!gamePaused && !settingsOpen && modeHud.countdown === 0}
+              active={!gamePaused && !isPaused && !settingsOpen && modeHud.countdown === 0}
               isTouch={isTouch}
               autoGas={autoGas}
               onTarget={setTipTarget}
@@ -1167,9 +1274,12 @@ export function App() {
 
       <Canvas
         shadows
+        frameloop={IS_PHONE ? 'never' : 'always'}
+        gl={IS_PHONE ? { powerPreference: 'default' } : undefined}
         dpr={graphics.dpr}
         camera={{ position: [-122, 2.2, 156], fov: 46, near: 0.2, far: 1000 }}
       >
+        {IS_PHONE && <FrameLimiter fps={phoneFps} />}
         <Suspense fallback={null}>
           {inInventory ? (
             <GarageShowroom
@@ -1190,6 +1300,7 @@ export function App() {
                 vehicleId={equippedVehicleId}
                 playerPaintHex={progression.vehicleColors?.[equippedVehicleId] ?? null}
                 selectedMode={selectedMode}
+                friendsRace={friendsRace}
                 started={started}
                 paused={gamePaused}
                 raceSessionId={raceSessionId}
