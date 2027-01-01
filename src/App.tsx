@@ -1311,6 +1311,7 @@ export function App() {
                 onTelemetryChange={handleTelemetryChange}
                 onModeHudChange={handleModeHudChange}
                 difficulty={settings.difficulty}
+                driveHelp={settings.driveHelp}
                 shadowMapSize={graphics.shadowMapSize}
               />
             </Physics>

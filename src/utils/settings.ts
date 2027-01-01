@@ -1,4 +1,5 @@
 import { IS_PHONE } from './device'
+import type { DriveHelpLevel } from './driveHelp'
 import type { AiDifficulty } from './vehiclePhysics'
 
 /** Player options that are kept between visits. */
@@ -19,6 +20,8 @@ export interface GameSettings {
   effectsVolume: number
   buttonSize: ButtonSize
   pedalSide: PedalSide
+  /** Slows and turns the car a little for bends */
+  driveHelp: DriveHelpLevel
   /** How fast the rival cars are in Race mode */
   difficulty: AiDifficulty
 }
@@ -56,6 +59,8 @@ export function defaultSettings(isTouch: boolean): GameSettings {
     effectsVolume: 100,
     buttonSize: 'medium',
     pedalSide: 'right',
+    // Two steering buttons are harder to be exact with than a keyboard or gamepad
+    driveHelp: isTouch ? 'medium' : 'off',
     difficulty: 'normal',
   }
 }
@@ -83,6 +88,7 @@ export function loadSettings(isTouch: boolean): GameSettings {
       effectsVolume: percent(saved.effectsVolume, fallback.effectsVolume),
       buttonSize: oneOf(saved.buttonSize, ['small', 'medium', 'large'], fallback.buttonSize),
       pedalSide: oneOf(saved.pedalSide, ['right', 'left'], fallback.pedalSide),
+      driveHelp: oneOf(saved.driveHelp, ['easy', 'medium', 'off'], fallback.driveHelp),
       difficulty: oneOf(saved.difficulty, ['easy', 'normal', 'hard'], fallback.difficulty),
     }
   } catch {

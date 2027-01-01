@@ -122,6 +122,8 @@ Open from the main menu or the pause menu. Settings and progress are saved in th
 - **Graphics:** Low, Medium, High (sharpness and shadows). Try Low if the game is not smooth.
 - **Frame rate (touch screens):** 30 keeps the phone cooler, 60 is smoother. 30 is the default.
 - **Sound:** on/off, and master, music and effects volume
+- **Driving help:** Easy follows the road and slows for bends, Medium helps a little in bends, Off
+  leaves it all to you. Medium is the default on touch screens, Off on computers.
 - **Controls (touch screens):** righty or lefty layout, button size, auto gas
 - **Help:** show the tutorial again
 
